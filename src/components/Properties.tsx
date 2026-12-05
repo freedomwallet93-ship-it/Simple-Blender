@@ -7,7 +7,8 @@
  * per animation channel (Blender-style).
  */
 
-import type { Keyframe, ObjectConfig, Vec3 } from '../schema/sceneSchema'
+import type { Keyframe, ObjectConfig, Track, Vec3 } from '../schema/sceneSchema'
+import { unwrapTrack } from '../schema/sceneSchema'
 import { findKeyframeIndex } from '../engine/animation'
 import {
   getSelectedObject,
@@ -131,7 +132,8 @@ function SceneProperties() {
           {Object.keys(camAnim).length === 0
             ? 'none'
             : Object.entries(camAnim)
-                .map(([k, v]) => `${k}(${(v as Keyframe[]).length})`)
+                .filter(([k]) => k !== 'loop')
+                .map(([k, v]) => `${k}(${unwrapTrack(v as Track).keyframes.length}${unwrapTrack(v as Track).loop ? ' ∞' : ''})`)
                 .join(' · ')}
         </div>
         <div className="hint">Tip: with the scene panel open, use ◇ next to each channel to key the camera at the current frame.</div>
@@ -163,11 +165,11 @@ function ObjectProperties({ obj }: { obj: ObjectConfig }) {
 
   const keyBtn = (channel: ObjectChannel, title: string) => (
     <button
-      className={`key-diamond ${hasKey(anim[channel] as Keyframe[] | undefined, time) ? 'on' : ''}`}
+      className={`key-diamond ${hasKey(anim[channel], time) ? 'on' : ''}`}
       title={`${title} — keyframe at current time (auto-key adds automatically while dragging)`}
       onClick={() => toggleObjectKeyframe(obj.id, channel)}
     >
-      {hasKey(anim[channel] as Keyframe[] | undefined, time) ? '◆' : '◇'}
+      {hasKey(anim[channel], time) ? '◆' : '◇'}
     </button>
   )
 
@@ -302,9 +304,105 @@ function ObjectProperties({ obj }: { obj: ObjectConfig }) {
             ]}
           />
         </div>
+        <div className="field-row">
+          <span className="field-label">Shading</span>
+          <SelectInput
+            value={material.shading ?? 'standard'}
+            onChange={(v) => updateObject(obj.id, { material: { ...material, shading: v as any } })}
+            options={[
+              { value: 'standard', label: 'Standard (PBR)' },
+              { value: 'toon', label: 'Toon (cartoon)' },
+            ]}
+          />
+        </div>
+        <div className="channel-row">
+          <span className="channel-label">Ghost</span>
+          <SliderInput
+            label=""
+            value={material.ghost ?? 0}
+            onChange={(v) => updateObject(obj.id, { material: { ...material, ghost: v } })}
+          />
+          {keyBtn('ghost', 'Key ghost (X-ray)')}
+        </div>
+        <div className="check-row">
+          <Checkbox
+            checked={!!material.outline}
+            onChange={(v) =>
+              updateObject(obj.id, { material: { ...material, outline: v ? { color: '#101014', thickness: 0.02 } : undefined } })
+            }
+            label="Outline"
+          />
+        </div>
+        {material.outline && (
+          <>
+            <div className="field-row">
+              <span className="field-label">Outline col</span>
+              <ColorInput
+                value={material.outline.color ?? '#101014'}
+                onChange={(v) => updateObject(obj.id, { material: { ...material, outline: { ...material.outline!, color: v } } })}
+              />
+            </div>
+            <SliderInput
+              label="Thickness"
+              value={material.outline.thickness ?? 0.02}
+              min={0}
+              max={0.1}
+              step={0.005}
+              onChange={(v) => updateObject(obj.id, { material: { ...material, outline: { ...material.outline!, thickness: v } } })}
+            />
+          </>
+        )}
+        <div className="check-row">
+          <Checkbox
+            checked={!!material.clippingPlane}
+            onChange={(v) =>
+              updateObject(obj.id, {
+                material: { ...material, clippingPlane: v ? { normal: [1, 0, 0], constant: 0, space: 'world' } : undefined },
+              })
+            }
+            label="Clipping plane"
+          />
+        </div>
+        {material.clippingPlane && (
+          <>
+            <div className="channel-row">
+              <span className="channel-label">Constant</span>
+              <SliderInput
+                label=""
+                value={material.clippingPlane.constant}
+                min={-5}
+                max={5}
+                step={0.05}
+                onChange={(v) => updateObject(obj.id, { material: { ...material, clippingPlane: { ...material.clippingPlane!, constant: v } } })}
+              />
+              {keyBtn('clip', 'Key clipping constant')}
+            </div>
+            <div className="field-row">
+              <span className="field-label">Normal</span>
+              <Vec3Input
+                value={material.clippingPlane.normal}
+                onChange={(v) => updateObject(obj.id, { material: { ...material, clippingPlane: { ...material.clippingPlane!, normal: v } } })}
+                step={0.1}
+              />
+            </div>
+            <div className="field-row">
+              <span className="field-label">Space</span>
+              <SelectInput
+                value={material.clippingPlane.space ?? 'world'}
+                onChange={(v) => updateObject(obj.id, { material: { ...material, clippingPlane: { ...material.clippingPlane!, space: v as any } } })}
+                options={[
+                  { value: 'world', label: 'World' },
+                  { value: 'local', label: 'Local (follows object)' },
+                ]}
+              />
+            </div>
+          </>
+        )}
       </Section>
 
       <GeometrySection obj={obj} updateObject={updateObject} pushUndo={pushUndo} />
+
+      <DriversSection obj={obj} updateObject={updateObject} pushUndo={pushUndo} />
 
       <Section
         title="Animation"
@@ -323,16 +421,21 @@ function ObjectProperties({ obj }: { obj: ObjectConfig }) {
           </div>
         ) : (
           <div className="track-list">
-            {(Object.entries(anim) as [string, Keyframe[]][]).map(([channel, track]) => (
+            {(Object.entries(anim)
+              .filter(([k]) => k !== 'loop')
+              .map(([channel, track]) => [channel, unwrapTrack(track as Track)] as const)).map(([channel, unwrapped]) => (
               <div key={channel} className="track-item">
-                <span>{channel}</span>
-                <span className="track-count">{track.length} keys</span>
+                <span>
+                  {channel}
+                  {unwrapped.loop ? ' ∞' : ''}
+                </span>
+                <span className="track-count">{unwrapped.keyframes.length} keys</span>
                 <button
                   className="mini-btn"
                   onClick={() => {
                     const t = useStudio.getState().time
-                    const idx = findKeyframeIndex(track, t)
-                    if (idx >= 0) useStudio.getState().removeKeyframe(obj.id, channel as ObjectChannel, track[idx].time)
+                    const idx = findKeyframeIndex(unwrapped.keyframes, t)
+                    if (idx >= 0) useStudio.getState().removeKeyframe(obj.id, channel as ObjectChannel, unwrapped.keyframes[idx].time)
                   }}
                   title="Remove keyframe at current time"
                 >
@@ -441,16 +544,170 @@ function GeometrySection({
       break
     case 'gltf':
       body = (
-        <div className="field-row">
-          <span className="field-label">Model URL</span>
-          <input
-            className="text-input"
-            value={obj.src ?? ''}
-            placeholder="https://…/model.glb"
-            onFocus={() => pushUndo()}
-            onChange={(e) => updateObject(obj.id, { src: e.target.value })}
-          />
+        <>
+          <div className="field-row">
+            <span className="field-label">Model URL</span>
+            <input
+              className="text-input"
+              value={obj.src ?? ''}
+              placeholder="https://…/model.glb"
+              onFocus={() => pushUndo()}
+              onChange={(e) => updateObject(obj.id, { src: e.target.value })}
+            />
+          </div>
+          <div className="field-row">
+            <span className="field-label">Node name</span>
+            <input
+              className="text-input"
+              value={obj.nodeName ?? ''}
+              placeholder="extract sub-object by name"
+              onFocus={() => pushUndo()}
+              onChange={(e) => updateObject(obj.id, { nodeName: e.target.value || undefined })}
+            />
+          </div>
+          <div className="grid2">
+            <NumberInput
+              label="Height"
+              value={obj.targetHeight ?? 0}
+              step={0.1}
+              min={0}
+              onChange={(v) => updateObject(obj.id, { targetHeight: v > 0 ? v : undefined })}
+            />
+            <NumberInput
+              label="Clip ×"
+              value={obj.clipSpeed ?? 1}
+              step={0.1}
+              min={0.01}
+              onChange={(v) => updateObject(obj.id, { clipSpeed: v })}
+            />
+          </div>
+          <div className="check-row">
+            <Checkbox checked={obj.autoGround ?? false} onChange={(v) => updateObject(obj.id, { autoGround: v })} label="Auto-ground (y=0)" />
+            <Checkbox
+              checked={obj.clip !== undefined}
+              onChange={(v) => updateObject(obj.id, { clip: v ? 0 : undefined })}
+              label="Play clip"
+            />
+          </div>
+        </>
+      )
+      break
+    case 'arrow':
+      body = (
+        <div className="grid3">
+          <NumberInput label="Len" value={g.length ?? 1} step={0.1} min={0.05} onChange={(v) => setG({ length: v })} />
+          <NumberInput label="Head L" value={g.headLength ?? 0.3} step={0.05} min={0.02} onChange={(v) => setG({ headLength: v })} />
+          <NumberInput label="Head R" value={g.headRadius ?? 0.12} step={0.02} min={0.01} onChange={(v) => setG({ headRadius: v })} />
         </div>
+      )
+      break
+    case 'dashedArc':
+      body = (
+        <>
+          <div className="field-row">
+            <span className="field-label">From</span>
+            <Vec3Input value={g.from ?? [-2, 0, 0]} onChange={(v) => setG({ from: v })} step={0.5} />
+          </div>
+          <div className="field-row">
+            <span className="field-label">To</span>
+            <Vec3Input value={g.to ?? [2, 0, 0]} onChange={(v) => setG({ to: v })} step={0.5} />
+          </div>
+          <div className="grid3">
+            <NumberInput label="Arc" value={g.arcHeight ?? 1.5} step={0.1} onChange={(v) => setG({ arcHeight: v })} />
+            <NumberInput label="Dashes" value={g.dashes ?? 16} step={1} min={2} onChange={(v) => setG({ dashes: Math.round(v) })} />
+            <NumberInput label="Thick" value={g.tube ?? 0.045} step={0.005} min={0.005} onChange={(v) => setG({ tube: v })} />
+          </div>
+          <div className="channel-row">
+            <span className="channel-label">Progress</span>
+            <SliderInput label="" value={g.progress ?? 1} onChange={(v) => setG({ progress: v })} />
+            {(() => (
+              <button
+                className={`key-diamond ${hasKey(obj.animation?.progress, useStudio.getState().time) ? 'on' : ''}`}
+                title="Key progress at current time"
+                onClick={() => toggleObjectKeyframe(obj.id, 'progress')}
+              >
+                {hasKey(obj.animation?.progress, useStudio.getState().time) ? '◆' : '◇'}
+              </button>
+            ))()}
+          </div>
+          <div className="grid2">
+            <div className="field-row">
+              <span className="field-label">Color A</span>
+              <ColorInput value={g.colorA ?? '#ffffff'} onChange={(v) => setG({ colorA: v })} />
+            </div>
+            <div className="field-row">
+              <span className="field-label">Color B</span>
+              <ColorInput value={g.colorB ?? '#ff7a1a'} onChange={(v) => setG({ colorB: v })} />
+            </div>
+          </div>
+        </>
+      )
+      break
+    case 'extrude':
+      body = (
+        <>
+          <div className="field-row">
+            <span className="field-label">Points</span>
+            <textarea
+              className="text-input"
+              rows={3}
+              spellCheck={false}
+              value={JSON.stringify(g.points ?? [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]])}
+              onFocus={() => pushUndo()}
+              onChange={(e) => {
+                try {
+                  const pts = JSON.parse(e.target.value)
+                  if (Array.isArray(pts) && pts.every((p: unknown) => Array.isArray(p) && p.length === 2)) setG({ points: pts })
+                } catch {
+                  /* mid-edit invalid JSON — ignore */
+                }
+              }}
+            />
+          </div>
+          <NumberInput label="Depth" value={g.depth ?? 0.2} step={0.05} min={0.01} onChange={(v) => setG({ depth: v })} />
+        </>
+      )
+      break
+    case 'emitter':
+      body = (
+        <>
+          <div className="grid3">
+            <NumberInput label="Count" value={g.count ?? 120} step={10} min={1} onChange={(v) => setG({ count: Math.round(v) })} />
+            <NumberInput label="Life" value={g.lifetime ?? 1.2} step={0.1} min={0.05} onChange={(v) => setG({ lifetime: v })} />
+            <NumberInput label="Grav" value={g.gravity ?? -4.9} step={0.1} onChange={(v) => setG({ gravity: v })} />
+          </div>
+          <div className="field-row">
+            <span className="field-label">Velocity</span>
+            <Vec3Input value={g.velocity ?? [0, 2, 0]} onChange={(v) => setG({ velocity: v })} step={0.5} />
+          </div>
+          <div className="grid3">
+            <NumberInput label="Spread" value={g.spread ?? 0.4} step={0.05} min={0} max={2} onChange={(v) => setG({ spread: v })} />
+            <NumberInput label="Size" value={g.particleSize ?? 0.08} step={0.01} min={0.005} onChange={(v) => setG({ particleSize: v })} />
+            <NumberInput label="Seed" value={g.seed ?? 1} step={1} min={0} onChange={(v) => setG({ seed: Math.round(v) })} />
+          </div>
+          <div className="field-row">
+            <span className="field-label">Shape</span>
+            <SelectInput
+              value={g.shape ?? 'point'}
+              onChange={(v) => setG({ shape: v as any })}
+              options={[
+                { value: 'point', label: 'Point' },
+                { value: 'sphere', label: 'Sphere' },
+                { value: 'box', label: 'Box' },
+              ]}
+            />
+          </div>
+          <div className="grid2">
+            <div className="field-row">
+              <span className="field-label">Start</span>
+              <ColorInput value={g.colorStart ?? '#ffd54a'} onChange={(v) => setG({ colorStart: v })} />
+            </div>
+            <div className="field-row">
+              <span className="field-label">End</span>
+              <ColorInput value={g.colorEnd ?? '#ff4a2d'} onChange={(v) => setG({ colorEnd: v })} />
+            </div>
+          </div>
+        </>
       )
       break
   }
@@ -460,11 +717,80 @@ function GeometrySection({
 }
 
 /* ------------------------------------------------------------------ */
+/* Procedural drivers                                                  */
+/* ------------------------------------------------------------------ */
+
+const DRIVER_TEMPLATES: { label: string; make: () => NonNullable<ObjectConfig['drivers']>[number] }[] = [
+  { label: '+ Spin Y', make: () => ({ type: 'spin', axis: 'y', speed: 1.5 }) },
+  { label: '+ Oscillate', make: () => ({ type: 'oscillate', prop: 'position', axis: 'y', amp: 0.3, freq: 0.5 }) },
+  { label: '+ Orbit', make: () => ({ type: 'orbit', center: [0, 1, 0], radius: 3, speed: 1 }) },
+  { label: '+ Bounce', make: () => ({ type: 'bounce', amp: 0.5, freq: 1 }) },
+]
+
+function DriversSection({
+  obj,
+  updateObject,
+  pushUndo,
+}: {
+  obj: ObjectConfig
+  updateObject: (id: string, patch: Partial<ObjectConfig>) => void
+  pushUndo: () => void
+}) {
+  const drivers = obj.drivers ?? []
+  return (
+    <Section title="Drivers" right={<span className="hint">{drivers.length} rule(s)</span>}>
+      {drivers.length === 0 && (
+        <div className="hint">
+          Procedural motion evaluated at t — replaces keyframe bloat (e.g. one <code>orbit</code> rule = 100s of keys).
+        </div>
+      )}
+      {drivers.map((d, i) => (
+        <div key={i} className="track-item">
+          <span>
+            {d.type}
+            {d.type === 'spin' && ` ${d.axis} ${d.speed}rad/s`}
+            {d.type === 'orbit' && ` r=${d.radius} @${d.speed}`}
+            {d.type === 'oscillate' && ` ${d.prop}.${d.axis} amp=${d.amp} f=${d.freq}`}
+            {d.type === 'bounce' && ` amp=${d.amp} f=${d.freq}`}
+          </span>
+          <span className="track-count" />
+          <button
+            className="mini-btn"
+            title="Remove driver"
+            onClick={() => {
+              pushUndo()
+              updateObject(obj.id, { drivers: drivers.filter((_, j) => j !== i) })
+            }}
+          >
+            −
+          </button>
+        </div>
+      ))}
+      <div className="check-row">
+        {DRIVER_TEMPLATES.map((tpl) => (
+          <button
+            key={tpl.label}
+            className="mini-btn"
+            title="Add driver"
+            onClick={() => {
+              pushUndo()
+              updateObject(obj.id, { drivers: [...drivers, tpl.make()] })
+            }}
+          >
+            {tpl.label}
+          </button>
+        ))}
+      </div>
+    </Section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
 /* helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-function hasKey(track: Keyframe[] | undefined, time: number): boolean {
-  return findKeyframeIndex(track, time) >= 0
+function hasKey(track: Track | undefined, time: number): boolean {
+  return findKeyframeIndex(unwrapTrack(track).keyframes, time) >= 0
 }
 
 function focalOf(fovDeg: number): number {

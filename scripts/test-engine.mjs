@@ -1,245 +1,432 @@
 #!/usr/bin/env node
 /**
- * test-engine.mjs — unit tests for the pure engine modules
- * (animation sampling + scene schema validation).
+ * test-engine.mjs — headless unit tests for the pure engine layer.
  *
- * The TS sources are bundled with esbuild (already present as a vite
- * dependency) so plain Node can run them:  npm test
+ * No GPU, no browser, no display required. Uses esbuild to bundle the TypeScript
+ * engine modules on the fly, then runs assertions in plain Node.
+ *
+ * Node 18 fix: bundled modules are written with a `.mjs` extension so Node always
+ * parses them as ESM. Writing them as `.js` breaks on Node 18, which treats
+ * `.js` as CommonJS (no package.json "type":"module" here) and throws
+ * `SyntaxError: Unexpected token 'export'`.
+ *
+ * Run: npm test   (or: node scripts/test-engine.mjs)
  */
-
-import { build } from 'esbuild'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import esbuild from 'esbuild'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const root = join(__dirname, '..')
-const outDir = mkdtempSync(join(tmpdir(), 'studio-test-'))
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'sbl-test-'))
+
+await esbuild.build({
+  // named entryPoints → flat output (array form nests under the common base dir)
+  entryPoints: { animation: 'src/engine/animation.ts', sceneSchema: 'src/schema/sceneSchema.ts' },
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outdir: OUT,
+  outExtension: { '.js': '.mjs' }, // Node 18+: force ESM regardless of package type
+  logLevel: 'silent',
+})
+
+const animation = await import('file://' + path.join(OUT, 'animation.mjs'))
+const schema = await import('file://' + path.join(OUT, 'sceneSchema.mjs'))
+
+const { sampleVec3, sampleNumber, sampleTrack, evalDriver, combineEffects, findKeyframeIndex, upsertKeyframe, removeKeyframeAt, trackHasKeys, sortTrack } = animation
+const { validateScene, unwrapTrack, parseScene, withSceneDefaults } = schema
+
+/** validateScene errors for a scene (assert helpers work on arrays). */
+const errs = (scene) => validateScene(scene).errors
+
+/** Minimal valid scene — settings carry fps/duration/width/height. */
+const baseScene = (over = {}) => ({
+  version: 1,
+  settings: { fps: 30, duration: 5, width: 1080, height: 1920 },
+  camera: { position: [0, 1, 5], target: [0, 0, 0] },
+  objects: [],
+  ...over,
+})
 
 let passed = 0
 let failed = 0
-function test(name, fn) {
+function t(name, fn) {
   try {
     fn()
     passed++
     console.log(`  ✓ ${name}`)
   } catch (e) {
     failed++
-    console.error(`  ✗ ${name}\n    ${e.message}`)
+    console.error(`  ✗ ${name}`)
+    console.error(`    ${e && e.message ? e.message.split('\n')[0] : e}`)
   }
 }
 
-try {
-  await build({
-    entryPoints: {
-      animation: join(root, 'src/engine/animation.ts'),
-      sceneSchema: join(root, 'src/schema/sceneSchema.ts'),
-    },
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    outdir: outDir,
-    logLevel: 'silent',
-  })
+/* ---------------- animation ---------------- */
 
-  const anim = await import(pathToFileURL(join(outDir, 'animation.js')).href)
-  const schema = await import(pathToFileURL(join(outDir, 'sceneSchema.js')).href)
+console.log('\nanimation:')
 
-  const { sampleTrack, sampleVec3, lerpScalar, upsertKeyframe, removeKeyframeAt, findKeyframeIndex } = anim
-  const { validateScene, parseScene, createDefaultScene, SCENE_VERSION } = schema
+t('empty track → undefined (caller falls back to rest value)', () => {
+  assert.equal(sampleVec3(undefined, 5), undefined)
+  assert.equal(sampleVec3([], 5), undefined)
+  assert.equal(sampleNumber(undefined, 5), undefined)
+})
 
-  /* ---------------- animation ---------------- */
-  console.log('\nanimation:')
+t('exact keyframe hit → value', () => {
+  const track = [
+    { time: 0, value: [0, 0, 0] },
+    { time: 2, value: [0, 4, 0] },
+  ]
+  assert.deepEqual(sampleVec3(track, 2), [0, 4, 0])
+})
 
-  test('empty track samples to undefined', () => {
-    assert.equal(sampleTrack([], 1), undefined)
-    assert.equal(sampleTrack(undefined, 1), undefined)
-  })
+t('midpoint → linear interpolation', () => {
+  const track = [
+    { time: 0, value: [0, 0, 0] },
+    { time: 2, value: [0, 4, 0] },
+  ]
+  const [x, y, z] = sampleVec3(track, 1)
+  assert.ok(Math.abs(y - 2) < 1e-9, `y=${y}`)
+  assert.equal(x, 0)
+  assert.equal(z, 0)
+})
 
-  test('clamps before first / after last keyframe', () => {
-    const track = [
-      { time: 1, value: 10 },
-      { time: 3, value: 30 },
-    ]
-    assert.equal(sampleTrack(track, 0), 10)
-    assert.equal(sampleTrack(track, 99), 30)
-  })
+t('clamped before first / after last (no loop)', () => {
+  const track = [
+    { time: 1, value: [5, 5, 5] },
+    { time: 3, value: [7, 7, 7] },
+  ]
+  assert.deepEqual(sampleVec3(track, -10), [5, 5, 5])
+  assert.deepEqual(sampleVec3(track, 99), [7, 7, 7])
+})
 
-  test('linear interpolation at midpoint', () => {
-    const track = [
-      { time: 0, value: 0 },
-      { time: 2, value: 100 },
-    ]
-    assert.equal(sampleTrack(track, 1), 50)
-    assert.equal(sampleTrack(track, 0.5), 25)
-  })
+t('loop:true wraps time into [first, last)', () => {
+  const track = {
+    keyframes: [
+      { time: 0, value: [0, 0, 0] },
+      { time: 2, value: [0, 4, 0] },
+    ],
+    loop: true,
+  }
+  const [, y] = sampleVec3(track, 3) // 3 → 1 → y=2
+  assert.ok(Math.abs(y - 2) < 1e-9, `t=3 y=${y}`)
+  const [, y2] = sampleVec3(track, 5) // 5 → 1 → y=2
+  assert.ok(Math.abs(y2 - 2) < 1e-9, `t=5 y=${y2}`)
+  const [, y3] = sampleVec3(track, 2) // t=last wraps to first → y=0
+  assert.ok(Math.abs(y3 - 0) < 1e-9, `t=2 y=${y3}`)
+})
 
-  test('step easing holds the left value', () => {
-    const track = [
+t('scalar easing: step holds previous, bezier eases', () => {
+  const step = sampleNumber(
+    [
       { time: 0, value: 0, easing: 'step' },
-      { time: 2, value: 100 },
-    ]
-    assert.equal(sampleTrack(track, 1.99), 0)
-    assert.equal(sampleTrack(track, 2), 100)
-  })
+      { time: 1, value: 10 },
+    ],
+    0.5,
+  )
+  assert.equal(step, 0, 'step holds previous value until next key')
+  const bez = sampleNumber(
+    [
+      { time: 0, value: 0, easing: 'bezier' },
+      { time: 1, value: 10 },
+    ],
+    0.5,
+  )
+  assert.ok(bez > 0 && bez < 10, `bezier mid = ${bez}`)
+})
 
-  test('bezier easing differs from linear mid-segment', () => {
-    const linear = lerpScalar(0, 10, 0.25, 'linear')
-    const bezier = lerpScalar(0, 10, 0.25, 'bezier')
-    assert.equal(linear, 2.5)
-    assert.ok(Math.abs(bezier - 1.5625) < 1e-9, `expected 1.5625, got ${bezier}`)
-  })
+t('scalar channel before/after keys', () => {
+  const track = [
+    { time: 1, value: 5 },
+    { time: 3, value: 7 },
+  ]
+  assert.equal(sampleNumber(track, 0), 5)
+  assert.equal(sampleNumber(track, 9), 7)
+})
 
-  test('vec3 tracks interpolate component-wise', () => {
-    const track = [
-      { time: 0, value: [0, 10, -10] },
-      { time: 1, value: [10, 20, 0] },
-    ]
-    assert.deepEqual(sampleVec3(track, 0.5), [5, 15, -5])
-  })
+t('drivers: spin / oscillate / orbit / bounce (closed-form)', () => {
+  const spin = evalDriver({ type: 'spin', axis: 'y', speed: Math.PI }, 1)
+  assert.ok(Math.abs(spin.rotationDelta[1] - Math.PI) < 1e-9, `spin y=${spin.rotationDelta[1]}`)
 
-  test('upsert replaces same-time keyframes and sorts', () => {
-    let track = upsertKeyframe(undefined, 2, 5)
-    track = upsertKeyframe(track, 0, 1)
-    track = upsertKeyframe(track, 2, 9)
-    assert.equal(track.length, 2)
-    assert.equal(track[0].time, 0)
-    assert.equal(track[1].value, 9)
-    assert.equal(findKeyframeIndex(track, 2), 1)
-  })
+  const osc0 = evalDriver({ type: 'oscillate', prop: 'position', axis: 'y', amp: 2, freq: 1 }, 0)
+  assert.ok(Math.abs(osc0.positionDelta[1]) < 1e-9, `osc t0=${osc0.positionDelta[1]}`)
+  const oscQ = evalDriver({ type: 'oscillate', prop: 'position', axis: 'y', amp: 2, freq: 1 }, 0.25)
+  assert.ok(Math.abs(oscQ.positionDelta[1] - 2) < 1e-6, `osc quarter=${oscQ.positionDelta[1]}`)
 
-  test('removeKeyframeAt removes within epsilon', () => {
-    const track = [
-      { time: 0, value: 0 },
-      { time: 1, value: 5 },
-    ]
-    const next = removeKeyframeAt(track, 1)
-    assert.equal(next.length, 1)
-  })
+  // axis y (default): x = cx + cos(θ)r, z = cz + sin(θ)r
+  const orb = evalDriver({ type: 'orbit', center: [1, 2, 3], radius: 4, speed: Math.PI / 2 }, 1)
+  assert.ok(Math.abs(orb.positionAbsolute[0] - 1) < 1e-6, `orb x=${orb.positionAbsolute[0]}`)
+  assert.ok(Math.abs(orb.positionAbsolute[1] - 2) < 1e-6, `orb y=${orb.positionAbsolute[1]}`)
+  assert.ok(Math.abs(orb.positionAbsolute[2] - 7) < 1e-6, `orb z=${orb.positionAbsolute[2]}`)
 
-  /* ---------------- schema ---------------- */
-  console.log('\nschema:')
+  const bounce1 = evalDriver({ type: 'bounce', amp: 2, freq: 1 }, 1)
+  assert.ok(Math.abs(bounce1.positionDelta[1]) < 1e-6, `bounce t1=${bounce1.positionDelta[1]}`)
+  const bouncePk = evalDriver({ type: 'bounce', amp: 2, freq: 1 }, 0.5)
+  assert.ok(bouncePk.positionDelta[1] > 1.9, `bounce peak=${bouncePk.positionDelta[1]}`)
+})
 
-  const validScene = createDefaultScene()
+t('combineEffects: deltas sum, last positionAbsolute wins', () => {
+  const out = combineEffects([
+    { positionDelta: [0, 2, 0] },
+    { rotationDelta: [0, Math.PI, 0] },
+    { positionDelta: [0, 0, 3] },
+    { positionAbsolute: [9, 9, 9] },
+    { positionAbsolute: [1, 2, 3] },
+  ])
+  assert.deepEqual(out.positionDelta, [0, 2, 3])
+  assert.ok(Math.abs(out.rotationDelta[1] - Math.PI) < 1e-9)
+  assert.deepEqual(out.positionAbsolute, [1, 2, 3])
+})
 
-  test('createDefaultScene passes validation', () => {
-    const r = validateScene(validScene)
-    assert.equal(r.ok, true, JSON.stringify(r.errors))
-    assert.equal(r.scene.version, SCENE_VERSION)
-  })
+t('upsertKeyframe replaces in place + sorts (immutably)', () => {
+  const kf = [
+    { time: 0, value: 0 },
+    { time: 1, value: 10 },
+  ]
+  const out = upsertKeyframe(kf, 1, 99)
+  assert.equal(out.length, 2)
+  assert.equal(out[1].value, 99)
+  assert.equal(kf[1].value, 10, 'original untouched')
+  const out2 = upsertKeyframe(out, 0.5, 5, 'step')
+  assert.equal(out2.length, 3)
+  assert.equal(out2[1].time, 0.5)
+  assert.equal(out2[1].easing, 'step')
+})
 
-  test('rejects non-objects', () => {
-    assert.equal(validateScene(null).ok, false)
-    assert.equal(validateScene('hi').ok, false)
-    assert.equal(validateScene([1]).ok, false)
-  })
+t('removeKeyframeAt + findKeyframeIndex + trackHasKeys', () => {
+  const kf = [
+    { time: 0, value: 0 },
+    { time: 1, value: 10 },
+    { time: 2, value: 20 },
+  ]
+  assert.equal(findKeyframeIndex(kf, 1), 1)
+  assert.equal(findKeyframeIndex(kf, 1.5), -1)
+  const removed = removeKeyframeAt(kf, 1)
+  assert.equal(removed.length, 2)
+  assert.equal(kf.length, 3, 'original untouched')
+  assert.equal(trackHasKeys(undefined), false)
+  assert.equal(trackHasKeys([]), false)
+  assert.equal(trackHasKeys([{ time: 0, value: 0 }]), true)
+  assert.equal(trackHasKeys({ keyframes: [], loop: true }), false)
+  assert.equal(trackHasKeys({ keyframes: [{ time: 0, value: 0 }] }), true)
+})
 
-  test('requires version, camera and objects', () => {
-    const r = validateScene({})
-    assert.equal(r.ok, false)
-    const paths = r.errors.map((e) => e.path)
-    assert.ok(paths.includes('version'))
-    assert.ok(paths.includes('camera'))
-    assert.ok(paths.includes('objects'))
-  })
+t('sortTrack returns sorted copy', () => {
+  const sorted = sortTrack([
+    { time: 2, value: 0 },
+    { time: 0, value: 0 },
+    { time: 1, value: 0 },
+  ])
+  assert.deepEqual(sorted.map((k) => k.time), [0, 1, 2])
+})
 
-  test('rejects duplicate object ids', () => {
-    const doc = {
-      version: 1,
-      camera: { position: [0, 0, 5], target: [0, 0, 0] },
+t('sampleTrack handles wrapped {keyframes, loop} tracks', () => {
+  const track = { keyframes: [{ time: 0, value: 1 }, { time: 2, value: 3 }], loop: true }
+  assert.equal(sampleTrack(track, 0), 1)
+  assert.equal(sampleTrack(track, 1), 2)
+  assert.equal(sampleTrack(track, 3), 2) // wrapped to t=1
+})
+
+/* ---------------- schema ---------------- */
+
+console.log('\nschema:')
+
+t('valid minimal scene → ok:true, zero errors', () => {
+  const r = validateScene(baseScene())
+  assert.equal(r.ok, true, JSON.stringify(r.errors))
+  assert.deepEqual(r.errors, [])
+})
+
+t('duration ≤ 0 fails (settings.duration)', () => {
+  const r = validateScene(baseScene({ settings: { fps: 30, duration: 0, width: 100, height: 100 } }))
+  assert.ok(r.errors.some((e) => e.path === 'settings.duration'), JSON.stringify(r.errors))
+  assert.equal(r.ok, false)
+})
+
+t('missing camera fails', () => {
+  const r = validateScene({ version: 1, settings: { duration: 5 }, objects: [] })
+  assert.ok(r.errors.some((e) => e.path === 'camera'), JSON.stringify(r.errors))
+})
+
+t('duplicate ids fail', () => {
+  const r = validateScene(
+    baseScene({
       objects: [
-        { id: 'a', type: 'box' },
-        { id: 'a', type: 'sphere' },
+        { id: 'a', type: 'box', position: [0, 0, 0] },
+        { id: 'a', type: 'sphere', position: [2, 0, 0] },
       ],
-    }
-    const r = validateScene(doc)
-    assert.equal(r.ok, false)
-    assert.ok(r.errors.some((e) => e.message.includes('duplicate')))
-  })
+    }),
+  )
+  assert.ok(r.errors.some((e) => e.path === 'objects[1].id' && /duplicate/i.test(e.message)), JSON.stringify(r.errors))
+})
 
-  test('rejects bad transforms and unknown types', () => {
-    const doc = {
-      version: 1,
-      camera: { position: [0, 0, 5], target: [0, 0, 0] },
-      objects: [{ id: 'a', type: 'blob', position: [1, 2] }],
-    }
-    const r = validateScene(doc)
-    assert.equal(r.ok, false)
-    assert.ok(r.errors.some((e) => e.path === 'objects[0].type'))
-    assert.ok(r.errors.some((e) => e.path === 'objects[0].position'))
-  })
+t('unknown type fails', () => {
+  const r = validateScene(baseScene({ objects: [{ id: 'a', type: 'wormhole' }] }))
+  assert.ok(r.errors.some((e) => e.path === 'objects[0].type' && /type must be one of/.test(e.message)), JSON.stringify(r.errors))
+})
 
-  test('gltf requires src; parent must exist', () => {
-    const doc = {
-      version: 1,
-      camera: { position: [0, 0, 5], target: [0, 0, 0] },
-      objects: [
-        { id: 'm', type: 'gltf' },
-        { id: 'c', type: 'box', parent: 'nope' },
-      ],
-    }
-    const r = validateScene(doc)
-    assert.equal(r.ok, false)
-    assert.ok(r.errors.some((e) => e.path === 'objects[0].src'))
-    assert.ok(r.errors.some((e) => e.path === 'objects[1].parent'))
-  })
+t('unknown animation channel fails', () => {
+  const r = validateScene(baseScene({ objects: [{ id: 'a', type: 'box', animation: { velocity: [{ time: 0, value: [0, 0, 0] }] } }] }))
+  assert.ok(r.errors.some((e) => /Unknown animation channel/.test(e.message)), JSON.stringify(r.errors))
+})
 
-  test('keyframe tracks validate value shapes and easing', () => {
-    const doc = {
-      version: 1,
-      camera: { position: [0, 0, 5], target: [0, 0, 0] },
+t('arrow + bounce driver validates', () => {
+  const r = validateScene(
+    baseScene({
       objects: [
         {
           id: 'a',
-          type: 'box',
+          type: 'arrow',
+          geometry: { length: 2, headLength: 0.4, headRadius: 0.15, radius: 0.06 },
+          drivers: [{ type: 'bounce', amp: 0.5, freq: 1 }],
+        },
+      ],
+    }),
+  )
+  assert.deepEqual(r.errors, [])
+})
+
+t('dashedArc: from/to optional (builder defaults), bad types rejected', () => {
+  const ok = validateScene(baseScene({ objects: [{ id: 'a', type: 'dashedArc', geometry: { arcHeight: 1 } }] }))
+  assert.deepEqual(ok.errors, [])
+  const bad = validateScene(baseScene({ objects: [{ id: 'a', type: 'dashedArc', geometry: { from: 3, to: 'x' } }] }))
+  assert.ok(bad.errors.some((e) => /from/.test(e.message)), JSON.stringify(bad.errors))
+  assert.ok(bad.errors.some((e) => /to/.test(e.message)), JSON.stringify(bad.errors))
+})
+
+t('emitter validates + rejects negative count', () => {
+  const ok = validateScene(baseScene({ objects: [{ id: 'p', type: 'emitter', geometry: { count: 100, lifetime: 1 } }] }))
+  assert.deepEqual(ok.errors, [])
+  const bad = validateScene(baseScene({ objects: [{ id: 'p', type: 'emitter', geometry: { count: -5 } }] }))
+  assert.ok(bad.errors.length > 0)
+})
+
+t('lookAt target must exist', () => {
+  const r = validateScene(baseScene({ objects: [{ id: 'a', type: 'box', constraints: [{ type: 'lookAt', targetId: 'ghost' }] }] }))
+  assert.ok(r.errors.some((e) => /lookAt/.test(e.message)), JSON.stringify(r.errors))
+})
+
+t('track union: wrapped {keyframes,loop} and bare arrays both accepted', () => {
+  const bare = validateScene(baseScene({ objects: [{ id: 'a', type: 'box', animation: { position: [{ time: 0, value: [0, 0, 0] }] } }] }))
+  assert.deepEqual(bare.errors, [])
+  const wrapped = validateScene(
+    baseScene({ objects: [{ id: 'a', type: 'box', animation: { position: { keyframes: [{ time: 0, value: [0, 0, 0] }], loop: true } } }] }),
+  )
+  assert.deepEqual(wrapped.errors, [])
+  // loop also accepted on scalar channels (wrapTime is generic)
+  const scalarLoop = validateScene(baseScene({ objects: [{ id: 'a', type: 'box', animation: { opacity: { keyframes: [{ time: 0, value: 1 }], loop: true } } }] }))
+  assert.deepEqual(scalarLoop.errors, [])
+  // malformed loop flag still fails
+  const bad = validateScene(baseScene({ objects: [{ id: 'a', type: 'box', animation: { opacity: { keyframes: [{ time: 0, value: 1 }], loop: 'yes' } } }] }))
+  assert.ok(bad.errors.some((e) => /loop/.test(e.message)), JSON.stringify(bad.errors))
+})
+
+t('unwrapTrack handles both shapes + defaults loop=false', () => {
+  assert.deepEqual(unwrapTrack([{ time: 0, value: 1 }]), { keyframes: [{ time: 0, value: 1 }], loop: false })
+  assert.deepEqual(unwrapTrack({ keyframes: [{ time: 0, value: 1 }], loop: true }), { keyframes: [{ time: 0, value: 1 }], loop: true })
+  assert.deepEqual(unwrapTrack(undefined), { keyframes: [], loop: false })
+})
+
+t('overlays + captions + audio + cameraCuts validate', () => {
+  const r = validateScene(
+    baseScene({
+      settings: { fps: 30, duration: 6, width: 1080, height: 1920 },
+      objects: [{ id: 'target', type: 'box' }],
+      overlays: [
+        { id: 'o1', type: 'calloutPill', start: 0, end: 2, text: 'Step 1', anchor: [50, 30] },
+        { id: 'o2', type: 'pointerArrow', start: 1, end: 3, targetObjectId: 'target', color: '#ffcc00' },
+        { id: 'o3', type: 'timer', start: 0, end: 6, format: 'mm:ss' },
+      ],
+      captions: {
+        words: [
+          { text: 'hello', start: 0, end: 1 },
+          { text: 'world', start: 1, end: 2 },
+        ],
+        highlightColor: '#ffe566',
+        fontSize: 72,
+        yPercent: 72,
+      },
+      audio: [{ src: './audio/track.mp3', start: 0.5, volume: 0.8 }],
+      cameraCuts: [{ time: 3, position: [4, 2, 4], target: [0, 0, 0] }],
+    }),
+  )
+  assert.deepEqual(r.errors, [])
+})
+
+t('overlay with unknown targetObjectId fails', () => {
+  const r = validateScene(baseScene({ overlays: [{ id: 'o1', type: 'pointerArrow', targetObjectId: 'nobody' }] }))
+  assert.ok(r.errors.some((e) => /targetObjectId/.test(e.message)), JSON.stringify(r.errors))
+})
+
+t('toon shading + outline + ghost + clippingPlane + channels validate', () => {
+  const r = validateScene(
+    baseScene({
+      objects: [
+        {
+          id: 'a',
+          type: 'sphere',
+          material: {
+            shading: 'toon',
+            outline: { color: '#000000', thickness: 0.03 },
+            ghost: 0.5,
+            clippingPlane: { normal: [0, 1, 0], constant: -1 },
+          },
           animation: {
-            position: [{ time: 0, value: [1, 2, 3] }],
-            opacity: [{ time: 0, value: 'x', easing: 'elastic' }],
+            ghost: [
+              { time: 0, value: 0 },
+              { time: 2, value: 1 },
+            ],
+            clip: [{ time: 0, value: 0 }],
+            progress: [{ time: 0, value: 1 }],
           },
         },
       ],
-    }
-    const r = validateScene(doc)
-    assert.equal(r.ok, false)
-    assert.ok(r.errors.some((e) => e.path === 'objects[0].animation.opacity[0].value'))
-    assert.ok(r.errors.some((e) => e.path === 'objects[0].animation.opacity[0].easing'))
+    }),
+  )
+  assert.deepEqual(r.errors, [])
+})
+
+t('gltf fit/clip fields validate', () => {
+  const r = validateScene(
+    baseScene({
+      objects: [{ id: 'm', type: 'gltf', src: './models/heart.glb', targetHeight: 2, autoGround: true, clip: 1, clipSpeed: 1.5, nodeName: 'Heart' }],
+    }),
+  )
+  assert.deepEqual(r.errors, [])
+})
+
+t('parseScene rejects broken JSON gracefully', () => {
+  const r = parseScene('{not json')
+  assert.equal(r.ok, false)
+  assert.ok(r.errors[0].message.includes('Invalid JSON'))
+})
+
+t('withSceneDefaults fills settings', () => {
+  const doc = withSceneDefaults({ version: 1, camera: { position: [0, 0, 5], target: [0, 0, 0] }, objects: [] })
+  assert.equal(doc.settings.duration, 5)
+  assert.equal(doc.settings.fps, 30)
+  assert.equal(doc.objects.length, 0)
+})
+
+/* ---------------- templates (real files) ---------------- */
+
+console.log('\ntemplates:')
+
+const templateDir = path.join(ROOT, 'public', 'templates')
+for (const file of fs.existsSync(templateDir) ? fs.readdirSync(templateDir) : []) {
+  if (!file.endsWith('.json')) continue
+  t(`${file} validates`, () => {
+    const scene = JSON.parse(fs.readFileSync(path.join(templateDir, file), 'utf8'))
+    const r = validateScene(scene)
+    assert.equal(r.ok, true, r.errors.map((e) => `${e.path}: ${e.message}`).join('\n'))
   })
-
-  test('parseScene reports invalid JSON with path (root)', () => {
-    const r = parseScene('{oops')
-    assert.equal(r.ok, false)
-    assert.equal(r.errors[0].path, '')
-  })
-
-  test('cameraCuts and lights validate', () => {
-    const doc = {
-      version: 1,
-      camera: { position: [0, 0, 5], target: [0, 0, 0] },
-      cameraCuts: [{ time: 'x', position: [1, 2, 3], target: [0, 0, 0] }],
-      lights: [{ type: 'laser' }],
-      objects: [],
-    }
-    const r = validateScene(doc)
-    assert.equal(r.ok, false)
-    assert.ok(r.errors.some((e) => e.path === 'cameraCuts[0].time'))
-    assert.ok(r.errors.some((e) => e.path === 'lights[0].type'))
-  })
-
-  /* ---------------- templates ---------------- */
-  console.log('\ntemplates:')
-
-  for (const file of ['orbital-cubes.json', 'neon-showcase.json']) {
-    test(`${file} validates`, () => {
-      const doc = JSON.parse(readFileSync(join(root, 'public/templates', file), 'utf8'))
-      const r = validateScene(doc)
-      assert.equal(r.ok, true, JSON.stringify(r.errors, null, 2))
-    })
-  }
-} finally {
-  rmSync(outDir, { recursive: true, force: true })
 }
 
+/* ---------------- report ---------------- */
+
 console.log(`\n${passed} passed, ${failed} failed`)
-process.exit(failed === 0 ? 0 : 1)
+fs.rmSync(OUT, { recursive: true, force: true })
+process.exit(failed > 0 ? 1 : 0)

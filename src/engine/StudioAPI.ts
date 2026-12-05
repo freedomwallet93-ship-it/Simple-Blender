@@ -17,7 +17,7 @@
 
 import type { Easing, ObjectConfig, SceneJSON, Vec3 } from '../schema/sceneSchema'
 import { validateScene, type ValidationResult } from '../schema/sceneSchema'
-import { renderVideo, type RenderVideoOptions, type RenderVideoResult } from './renderer'
+import { renderContactSheet, renderVideo, type ContactSheetOptions, type ContactSheetResult, type RenderVideoOptions, type RenderVideoResult } from './renderer'
 import { viewport } from './registry'
 import { applyCameraConfig } from './buildSceneGraph'
 import {
@@ -88,6 +88,8 @@ export interface StudioAPIType {
   renderVideo(options?: RenderVideoOptions): Promise<RenderVideoResult>
   /** JSON-serializable render for Playwright page.evaluate (includes base64). */
   renderVideoSerialized(options?: RenderVideoOptions): Promise<RenderVideoSerializedResult>
+  /** Fast QA: render selected timestamps into ONE labeled PNG contact sheet. */
+  renderContactSheet(options?: ContactSheetOptions): Promise<ContactSheetResult>
   screenshot(): string
 }
 
@@ -232,6 +234,8 @@ export function installStudioAPI() {
         elapsedMs: result.elapsedMs,
       }
     },
+
+    renderContactSheet: (options = {}) => renderContactSheet(options),
 
     screenshot: () => {
       const gl = viewport.gl

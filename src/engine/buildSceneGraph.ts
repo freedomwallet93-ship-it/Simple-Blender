@@ -1,17 +1,27 @@
 /**
  * buildSceneGraph.ts — builds a self-contained three.js scene + camera from
- * a SceneJSON document, and applies keyframe animation at arbitrary times.
+ * a SceneJSON document, and applies keyframe animation, procedural drivers
+ * and constraints deterministically at arbitrary times.
  *
  * This is the engine shared by the headless batch renderer (which needs
  * deterministic, React-free frame stepping) and the interactive viewport.
  */
 
 import * as THREE from 'three'
-import type { CameraConfig, CameraCut, SceneJSON, Vec3 } from '../schema/sceneSchema'
+import type { CameraConfig, CameraCut, ObjectConfig, SceneJSON, Vec3 } from '../schema/sceneSchema'
 import { withSceneDefaults } from '../schema/sceneSchema'
 import { buildLights, getPresetLights } from './lights'
-import { createObject3D, setObjectOpacity, type CreateObjectOptions } from './createObject3D'
-import { sampleNumber, sampleVec3 } from './animation'
+import {
+  applyClipping,
+  applyGhost,
+  applyArcProgress,
+  createObject3D,
+  disposeObject,
+  setObjectOpacity,
+  updateEmitter,
+  type CreateObjectOptions,
+} from './createObject3D'
+import { combineEffects, evalDriver, sampleNumber, sampleVec3, trackHasKeys } from './animation'
 
 /** fov (degrees) from a 36mm-sensor focal length in mm. */
 export function focalLengthToFov(mm: number): number {
@@ -47,6 +57,11 @@ export interface ApplyTimeOptions {
   applyCamera?: boolean
 }
 
+export interface ApplyTimeResult {
+  /** Effective camera look-at target after cuts/tracks/constraints (for orbit-controls sync). */
+  cameraTarget?: Vec3
+}
+
 /** Collect id -> Object3D for every scene object under `root`. */
 export function collectSceneObjects(root: THREE.Object3D): Map<string, THREE.Object3D> {
   const map = new Map<string, THREE.Object3D>()
@@ -56,24 +71,31 @@ export function collectSceneObjects(root: THREE.Object3D): Map<string, THREE.Obj
   return map
 }
 
-/** True when the camera has continuous animation tracks or hard cuts. */
+/** The drawable content of a node (unwraps a pivot hinge when present). */
+function contentOf(node: THREE.Object3D): THREE.Object3D {
+  const hinge = node.userData.hinge as THREE.Object3D | undefined
+  return hinge?.children[0] ?? node
+}
+
+/** True when the camera has continuous tracks, hard cuts, or a lookAt constraint. */
 export function cameraHasAnimation(doc: SceneJSON): boolean {
   const a = doc.camera?.animation
   return !!(
-    (a?.position && a.position.length) ||
-    (a?.target && a.target.length) ||
-    (a?.fov && a.fov.length) ||
-    (doc.cameraCuts && doc.cameraCuts.length)
+    (a?.position && trackHasKeys(a.position)) ||
+    (a?.target && trackHasKeys(a.target)) ||
+    (a?.fov && trackHasKeys(a.fov)) ||
+    (doc.cameraCuts && doc.cameraCuts.length) ||
+    (doc.camera?.constraints && doc.camera.constraints.length)
   )
 }
 
+const _worldPos = new THREE.Vector3()
+
 /**
- * Apply all keyframe tracks of `doc` at time `t` (seconds) to the objects
- * under `root` and (optionally) to `camera`.
+ * Apply keyframe tracks, procedural drivers, constraints and per-frame
+ * channels (emitters, glTF mixers, ghost / clip / progress) at time `t`.
  *
- * - Objects without a track on a channel keep their base transform.
- * - Camera: base config is used before the first cut; cuts snap the camera
- *   instantly; continuous camera tracks (if present) override per channel.
+ * Order: keyframes → drivers → (pass 2) lookAt constraints → camera.
  */
 export function applyTimeToRoot(
   root: THREE.Object3D,
@@ -81,40 +103,146 @@ export function applyTimeToRoot(
   doc: SceneJSON,
   t: number,
   options: ApplyTimeOptions = {},
-) {
+): ApplyTimeResult {
   const byId = collectSceneObjects(root)
+  const result: ApplyTimeResult = {}
 
+  /* pass 1 — transforms, drivers, per-frame channels */
   for (const cfg of doc.objects) {
     if (options.skipId && cfg.id === options.skipId) continue
     const node = byId.get(cfg.id)
     if (!node) continue
-    const anim = cfg.animation
-    if (!anim) continue
 
-    if (anim.position) {
-      const v = sampleVec3(anim.position, t)
-      if (v) node.position.set(v[0], v[1], v[2])
+    const anim = cfg.animation
+    const defaultLoop = anim?.loop === true
+    const hinge = node.userData.hinge as THREE.Object3D | undefined
+    const rotTarget = hinge ?? node
+
+    if (anim) {
+      if (anim.position && trackHasKeys(anim.position)) {
+        const v = sampleVec3(anim.position, t, defaultLoop)
+        if (v) node.position.set(v[0], v[1], v[2])
+      }
+      if (anim.rotation && trackHasKeys(anim.rotation)) {
+        const v = sampleVec3(anim.rotation, t, defaultLoop)
+        if (v) rotTarget.rotation.set(v[0], v[1], v[2])
+      }
+      if (anim.scale && trackHasKeys(anim.scale)) {
+        const v = sampleVec3(anim.scale, t, defaultLoop)
+        if (v) node.scale.set(v[0], v[1], v[2])
+      }
+      if (anim.opacity && trackHasKeys(anim.opacity)) {
+        const v = sampleNumber(anim.opacity, t, defaultLoop)
+        if (v !== undefined) setObjectOpacity(node, THREE.MathUtils.clamp(v, 0, 1))
+      }
     }
-    if (anim.rotation) {
-      const v = sampleVec3(anim.rotation, t)
-      if (v) node.rotation.set(v[0], v[1], v[2])
+
+    /* procedural drivers (deterministic, closed-form) */
+    if (cfg.drivers && cfg.drivers.length) {
+      const fx = combineEffects(cfg.drivers.map((d) => evalDriver(d, t)))
+      if (fx.rotationDelta) {
+        rotTarget.rotation.x += fx.rotationDelta[0]
+        rotTarget.rotation.y += fx.rotationDelta[1]
+        rotTarget.rotation.z += fx.rotationDelta[2]
+      }
+      if (fx.positionDelta) {
+        node.position.x += fx.positionDelta[0]
+        node.position.y += fx.positionDelta[1]
+        node.position.z += fx.positionDelta[2]
+      }
+      if (fx.scaleDelta) {
+        node.scale.x = Math.max(0.001, node.scale.x + fx.scaleDelta[0])
+        node.scale.y = Math.max(0.001, node.scale.y + fx.scaleDelta[1])
+        node.scale.z = Math.max(0.001, node.scale.z + fx.scaleDelta[2])
+      }
+      if (fx.positionAbsolute) {
+        node.position.set(fx.positionAbsolute[0], fx.positionAbsolute[1], fx.positionAbsolute[2])
+      }
     }
-    if (anim.scale) {
-      const v = sampleVec3(anim.scale, t)
-      if (v) node.scale.set(v[0], v[1], v[2])
+
+    /* per-frame channels */
+
+    // dashedArc reveal (animatable progress, else geometry base)
+    if (cfg.type === 'dashedArc') {
+      let progress = cfg.geometry?.progress ?? 1
+      if (anim?.progress && trackHasKeys(anim.progress)) {
+        const v = sampleNumber(anim.progress, t, defaultLoop)
+        if (v !== undefined) progress = v
+      }
+      const content = contentOf(node) as THREE.Mesh
+      if ((content as any).isMesh) applyArcProgress(content, progress)
     }
-    if (anim.opacity) {
-      const v = sampleNumber(anim.opacity, t)
-      if (v !== undefined) setObjectOpacity(node, THREE.MathUtils.clamp(v, 0, 1))
+
+    // ghost X-ray dissolve
+    const ghostTrack = anim?.ghost
+    if (ghostTrack && trackHasKeys(ghostTrack)) {
+      const v = sampleNumber(ghostTrack, t, defaultLoop)
+      if (v !== undefined) applyGhost(node, v)
+    } else if (cfg.material?.ghost !== undefined && cfg.material.ghost > 0) {
+      applyGhost(node, cfg.material.ghost)
+    }
+
+    // clipping plane (animated constant, or local-space planes that follow motion)
+    if (cfg.material?.clippingPlane) {
+      const clipTrack = anim?.clip
+      let clipValue: number | undefined
+      if (clipTrack && trackHasKeys(clipTrack)) clipValue = sampleNumber(clipTrack, t, defaultLoop)
+      if (clipValue !== undefined || cfg.material.clippingPlane.space === 'local') {
+        applyClipping(node, cfg, clipValue)
+      }
+    }
+
+    // deterministic glTF clip playback
+    const mixer = node.userData.mixer as THREE.AnimationMixer | undefined
+    if (mixer) mixer.setTime(t * (node.userData.clipSpeed ?? 1))
+
+    // instanced particle emitter
+    if (cfg.type === 'emitter') {
+      const content = contentOf(node)
+      if ((content as THREE.InstancedMesh).isInstancedMesh) {
+        updateEmitter(content as THREE.InstancedMesh, cfg.geometry, t)
+      }
     }
   }
 
-  if (options.applyCamera !== false && camera) applyCameraTime(camera, doc, t)
+  /* pass 2 — lookAt constraints (targets now at their final positions) */
+  for (const cfg of doc.objects) {
+    if (!cfg.constraints) continue
+    const node = byId.get(cfg.id)
+    if (!node) continue
+    const look = cfg.constraints.find((c) => c.type === 'lookAt')
+    if (!look || look.type !== 'lookAt') continue
+    const target = byId.get(look.targetId)
+    if (!target) continue
+    target.getWorldPosition(_worldPos)
+    const rotTarget = (node.userData.hinge as THREE.Object3D | undefined) ?? node
+    rotTarget.lookAt(_worldPos)
+  }
+
+  /* camera: cuts/tracks, then lookAt constraint override */
+  if (options.applyCamera !== false && camera) {
+    applyCameraTime(camera, doc, t)
+    const camLook = doc.camera?.constraints?.find((c) => c.type === 'lookAt')
+    if (camLook && camLook.type === 'lookAt') {
+      const target = byId.get(camLook.targetId)
+      if (target) {
+        target.getWorldPosition(_worldPos)
+        camera.lookAt(_worldPos)
+        result.cameraTarget = [_worldPos.x, _worldPos.y, _worldPos.z]
+      }
+    } else if (cameraHasAnimation(doc)) {
+      result.cameraTarget = sampleCamera(doc, t).target
+    }
+  }
+
+  return result
 }
 
 /** Apply camera cuts + camera tracks at time `t`. No-op when neither exists. */
 export function applyCameraTime(camera: THREE.PerspectiveCamera, doc: SceneJSON, t: number) {
-  if (!cameraHasAnimation(doc)) return
+  const a = doc.camera?.animation
+  const hasTracks = !!((a?.position && trackHasKeys(a.position)) || (a?.target && trackHasKeys(a.target)) || (a?.fov && trackHasKeys(a.fov)))
+  if (!hasTracks && !(doc.cameraCuts && doc.cameraCuts.length)) return
   const s = sampleCamera(doc, t)
   camera.position.set(s.position[0], s.position[1], s.position[2])
   camera.fov = s.fov
@@ -147,16 +275,17 @@ export function sampleCamera(doc: SceneJSON, t: number): { position: Vec3; targe
 
   const anim = cam.animation
   if (anim) {
-    if (anim.position) {
-      const v = sampleVec3(anim.position, t)
+    const defaultLoop = anim.loop === true
+    if (anim.position && trackHasKeys(anim.position)) {
+      const v = sampleVec3(anim.position, t, defaultLoop)
       if (v) position = v
     }
-    if (anim.target) {
-      const v = sampleVec3(anim.target, t)
+    if (anim.target && trackHasKeys(anim.target)) {
+      const v = sampleVec3(anim.target, t, defaultLoop)
       if (v) target = v
     }
-    if (anim.fov) {
-      const v = sampleNumber(anim.fov, t)
+    if (anim.fov && trackHasKeys(anim.fov)) {
+      const v = sampleNumber(anim.fov, t, defaultLoop)
       if (v !== undefined) fov = v
     }
   }
@@ -172,8 +301,8 @@ export interface SceneGraph {
   scene: THREE.Scene
   root: THREE.Group
   camera: THREE.PerspectiveCamera
-  /** Apply animation at time t (seconds). */
-  applyTime: (t: number) => void
+  /** Apply animation at time t (seconds). Returns the effective camera target. */
+  applyTime: (t: number) => ApplyTimeResult
   dispose: () => void
 }
 

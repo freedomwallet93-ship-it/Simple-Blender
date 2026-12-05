@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "description": "Lightweight browser-based 3D animation & rendering studio - AI-first, zero install, declarative scene.json",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -28,7 +31,7 @@
     "@types/react-dom": "^18.3.1",
     "@types/three": "^0.169.0",
     "@vitejs/plugin-react": "^4.3.3",
-    "playwright": "^1.48.2",
+    "playwright": "1.61.1",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
   }

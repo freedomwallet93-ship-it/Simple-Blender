@@ -15,7 +15,8 @@
 import * as THREE from 'three'
 import type { SceneJSON } from '../schema/sceneSchema'
 import { withSceneDefaults } from '../schema/sceneSchema'
-import { buildSceneGraph } from './buildSceneGraph'
+import { buildSceneGraph, collectSceneObjects } from './buildSceneGraph'
+import { drawHud } from './overlays'
 import { getState } from '../store'
 
 /* ------------------------------------------------------------------ */
@@ -208,15 +209,34 @@ export async function renderVideo(options: RenderVideoOptions = {}): Promise<Ren
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.NoToneMapping
+  renderer.localClippingEnabled = true // clipping-plane cutaways
 
   const graph = buildSceneGraph(doc)
   // aspect matches output
   graph.camera.aspect = width / height
   graph.camera.updateProjectionMatrix()
 
+  // 2D HUD composited on top of every frame (overlays + captions)
+  const overlayCanvas = document.createElement('canvas')
+  overlayCanvas.width = width
+  overlayCanvas.height = height
+  const overlayCtx = overlayCanvas.getContext('2d')!
+  const outputCanvas = document.createElement('canvas')
+  outputCanvas.width = width
+  outputCanvas.height = height
+  const outputCtx = outputCanvas.getContext('2d')!
+  const objectsMap = collectSceneObjects(graph.root)
+
   const renderFrame = (t: number) => {
     graph.applyTime(t)
     renderer.render(graph.scene, graph.camera)
+    if ((doc.overlays && doc.overlays.length) || doc.captions) {
+      drawHud(overlayCtx, doc, t, graph.camera, width, height, objectsMap)
+      outputCtx.drawImage(canvas, 0, 0)
+      outputCtx.drawImage(overlayCanvas, 0, 0)
+    } else {
+      outputCtx.drawImage(canvas, 0, 0)
+    }
   }
 
   const filename = `${slugify(doc.name ?? 'scene')}-${width}x${height}-${fps}fps.${requestedFormat}`
@@ -226,9 +246,9 @@ export async function renderVideo(options: RenderVideoOptions = {}): Promise<Ren
 
     let result: { blob: Blob; codec: string }
     if (plan) {
-      result = await encodeWithWebCodecs({ canvas, renderFrame, total, fps, width, height, bitrate, plan, progress, signal: options.signal })
+      result = await encodeWithWebCodecs({ canvas: outputCanvas, renderFrame, total, fps, width, height, bitrate, plan, progress, signal: options.signal })
     } else {
-      result = await encodeWithMediaRecorder({ canvas, renderFrame, total, fps, plan: { mime: requestedFormat === 'mp4' ? 'video/mp4' : 'video/webm' }, progress, signal: options.signal })
+      result = await encodeWithMediaRecorder({ canvas: outputCanvas, renderFrame, total, fps, plan: { mime: requestedFormat === 'mp4' ? 'video/mp4' : 'video/webm' }, progress, signal: options.signal })
     }
 
     const url = URL.createObjectURL(result.blob)
@@ -323,7 +343,12 @@ async function encodeWithWebCodecs(args: {
     ...(plan.mux === 'mp4' ? { avc: { format: 'avc' } } : {}),
   })
 
-  const usPerFrame = Math.round(1_000_000 / fps)
+  // Exact deterministic timestamps: frame i sits at round(i * 1e6 / fps).
+  // Per-frame duration is the exact delta between consecutive timestamps so
+  // ffprobe reports frames === round(duration * fps) and an exact duration
+  // (equals the constant round(1e6 / fps) whenever 1e6 divides evenly).
+  const us = 1_000_000 / fps
+  const tsAt = (i: number) => Math.round(i * us)
   const keyInterval = Math.max(1, fps * 2)
 
   for (let i = 0; i < total; i++) {
@@ -339,16 +364,21 @@ async function encodeWithWebCodecs(args: {
 
     renderFrame(i / fps)
 
-    const frame = new VideoFrameCtor(canvas, { timestamp: i * usPerFrame, duration: usPerFrame })
+    const frame = new VideoFrameCtor(canvas, {
+      timestamp: tsAt(i),
+      duration: tsAt(i + 1) - tsAt(i),
+    })
     encoder.encode(frame, { keyFrame: i % keyInterval === 0 })
     frame.close()
 
-    // backpressure: let the encoder breathe so memory stays bounded
-    while (encoder.encodeQueueSize > 24) await sleep(4)
+    // backpressure: keep the encode queue shallow so no frame is dropped
+    while (encoder.encodeQueueSize > 4) await sleep(2)
 
     progress({ frame: i + 1, total, percent: Math.round(((i + 1) / total) * 100), phase: i + 1 === total ? 'encode' : 'render' })
   }
 
+  // drain every queued frame before muxing
+  while (encoder.encodeQueueSize > 0) await sleep(2)
   await encoder.flush()
   encoder.close()
   if (encodeError) throw encodeError
@@ -412,4 +442,141 @@ async function encodeWithMediaRecorder(args: {
   const blob = new Blob(chunks, { type })
   if (blob.size === 0) throw new Error('MediaRecorder produced no data.')
   return { blob, codec: supported }
+}
+
+/* ------------------------------------------------------------------ */
+/* Contact sheet (fast QA)                                             */
+/* ------------------------------------------------------------------ */
+
+export interface ContactSheetOptions {
+  /** Explicit timestamps (seconds) to capture. */
+  times?: number[]
+  /** Evenly spaced sample count when `times` is omitted. Default 12. */
+  count?: number
+  /** Grid columns. Default: up to 4. */
+  cols?: number
+  /** Cell width in px (height follows the scene aspect). Default 320. */
+  cellWidth?: number
+  /** Override the scene document. */
+  scene?: SceneJSON
+}
+
+export interface ContactSheetResult {
+  ok: boolean
+  error?: string
+  /** Base64 PNG of the labeled contact sheet. */
+  base64?: string
+  width?: number
+  height?: number
+  times?: number[]
+}
+
+/**
+ * Fast QA: render only the requested timestamps into ONE labeled PNG
+ * contact sheet — seconds instead of a full video, so agents can verify
+ * framing, lighting, overlays and collisions before a full render.
+ */
+export async function renderContactSheet(options: ContactSheetOptions = {}): Promise<ContactSheetResult> {
+  try {
+    const doc = withSceneDefaults(options.scene ?? getState().scene)
+    const duration = doc.settings?.duration ?? 5
+
+    let times = (options.times ?? []).filter((t) => Number.isFinite(t) && t >= 0).sort((a, b) => a - b)
+    if (times.length === 0) {
+      const n = Math.max(1, Math.min(48, Math.round(options.count ?? 12)))
+      times = n === 1 ? [0] : Array.from({ length: n }, (_, i) => (i / (n - 1)) * duration)
+    }
+
+    const cellW = Math.max(64, Math.round(options.cellWidth ?? 320))
+    const aspect = (doc.settings?.width ?? 1280) / (doc.settings?.height ?? 720)
+    const cellH = Math.max(64, Math.round(cellW / aspect))
+    const cols = Math.max(1, Math.min(times.length, Math.round(options.cols ?? Math.min(4, times.length))))
+    const rows = Math.ceil(times.length / cols)
+    const pad = 8
+    const labelH = 30
+    const sheetW = cols * cellW + (cols + 1) * pad
+    const sheetH = rows * (cellH + labelH) + (rows + 1) * pad
+
+    const glCanvas = document.createElement('canvas')
+    glCanvas.width = cellW
+    glCanvas.height = cellH
+    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
+    renderer.setPixelRatio(1)
+    renderer.setSize(cellW, cellH, false)
+    renderer.shadowMap.enabled = doc.settings?.shadow !== false
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.outputColorSpace = THREE.SRGBColorSpace
+    renderer.localClippingEnabled = true
+
+    const graph = buildSceneGraph(doc)
+    graph.camera.aspect = cellW / cellH
+    graph.camera.updateProjectionMatrix()
+
+    const overlayCanvas = document.createElement('canvas')
+    overlayCanvas.width = cellW
+    overlayCanvas.height = cellH
+    const overlayCtx = overlayCanvas.getContext('2d')!
+    const cellCanvas = document.createElement('canvas')
+    cellCanvas.width = cellW
+    cellCanvas.height = cellH
+    const cellCtx = cellCanvas.getContext('2d')!
+    const objectsMap = collectSceneObjects(graph.root)
+
+    const sheet = document.createElement('canvas')
+    sheet.width = sheetW
+    sheet.height = sheetH
+    const ctx = sheet.getContext('2d')!
+    ctx.fillStyle = '#0b0b0e'
+    ctx.fillRect(0, 0, sheetW, sheetH)
+
+    for (let i = 0; i < times.length; i++) {
+      const t = times[i]
+      graph.applyTime(t)
+      renderer.render(graph.scene, graph.camera)
+
+      cellCtx.drawImage(glCanvas, 0, 0)
+      if ((doc.overlays && doc.overlays.length) || doc.captions) {
+        drawHud(overlayCtx, doc, t, graph.camera, cellW, cellH, objectsMap)
+        cellCtx.drawImage(overlayCanvas, 0, 0)
+      }
+
+      const col = i % cols
+      const row = Math.floor(i / cols)
+      const x = pad + col * (cellW + pad)
+      const y = pad + row * (cellH + labelH + pad)
+      cellCtx.strokeStyle = '#2e2e36'
+      cellCtx.strokeRect(0.5, 0.5, cellW - 1, cellH - 1)
+      ctx.drawImage(cellCanvas, x, y)
+
+      // label
+      const label = `t = ${t.toFixed(2)}s`
+      ctx.font = `600 15px Inter, 'Segoe UI', system-ui, sans-serif`
+      const lw = ctx.measureText(label).width
+      ctx.fillStyle = '#ff7a1a'
+      roundRectPath(ctx, x + 6, y + cellH + 5, lw + 16, 20, 6)
+      ctx.fill()
+      ctx.fillStyle = '#17110a'
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'left'
+      ctx.fillText(label, x + 14, y + cellH + 15)
+    }
+
+    const base64 = sheet.toDataURL('image/png').split(',')[1] ?? ''
+    graph.dispose()
+    renderer.dispose()
+
+    return { ok: true, base64, width: sheetW, height: sheetH, times }
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? String(e) }
+  }
+}
+
+function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath()
+  ctx.moveTo(x + r, y)
+  ctx.arcTo(x + w, y, x + w, y + h, r)
+  ctx.arcTo(x + w, y + h, x, y + h, r)
+  ctx.arcTo(x, y + h, x, y, r)
+  ctx.arcTo(x, y, x + w, y, r)
+  ctx.closePath()
 }

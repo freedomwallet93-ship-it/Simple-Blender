@@ -38,25 +38,108 @@ No global toolchain needed beyond Node 18+. The app itself requires **zero insta
 
 ---
 
+## 🤖 AI Agent Quickstart
+
+The whole engine is declarative: one `scene.json` drives everything — viewport, batch renderer, HUD. Agents never touch the GUI.
+
+```bash
+npm ci && npm run build     # tsc --noEmit + vite bundle → dist/
+npm test                    # 34 pure-engine tests (schema + sampling + drivers), no browser
+
+# 1) FAST QA first — one labeled PNG contact sheet, seconds not minutes:
+node scripts/headless-render.mjs scene.json sheet.png --sheet 0,1.5,3,4.5
+node scripts/headless-render.mjs scene.json sheet.png --sheet-count 12 --cols 4
+
+# 2) Full render when the sheet looks right:
+node scripts/headless-render.mjs scene.json out.mp4 --duration 6 --fps 30
+node scripts/headless-render.mjs scene.json out.mp4 --audio        # ffmpeg-mux scene.audio into MP4
+```
+
+`--sheet` renders **only** the listed timestamps into one grid (each cell labeled with its time). Use it to iterate on staging/animation before paying for a full video. Offline sandboxes that block `http://127.0.0.1` can add `--inline` (page built via `setContent()` + base64 `data:` module URLs — no local HTTP server). Local relative `src` paths (e.g. `./models/heart.glb`, `./audio/track.mp3`) are auto-resolved to `data:` URLs by the CLI.
+
+### Scene fields (v2 — lightweight explainer layer)
+
+**Drivers** — closed-form procedural motion at time `t`. Replaces hundreds of keyframes with one rule:
+
+```jsonc
+"drivers": [
+  { "type": "spin",      "axis": "y", "speed": 1.5 },                          // rad/s, additive rotation
+  { "type": "oscillate", "prop": "position", "axis": "y", "amp": 0.3, "freq": 0.5, "phase": 0 },
+  { "type": "orbit",     "center": [0, 1, 0], "radius": 3, "speed": 1, "axis": "y" },
+  { "type": "bounce",    "amp": 0.5, "freq": 1.1 }                             // arrow bounce (abs-sin)
+]
+```
+
+**Constraints** (array on object or camera):
+
+```jsonc
+"constraints": [
+  { "type": "lookAt", "targetId": "core" },     // rotation aims at another object each frame
+  { "type": "pivot",  "offset": [0, 0.6, 0] }   // rotate around a hinge point (door/lid/lever)
+]
+```
+
+**Looping tracks** — wrap time instead of hand-duplicating keys:
+
+```jsonc
+"animation": { "rotation": { "keyframes": [ { "time": 0, "value": [0, -0.5, 0] }, { "time": 2, "value": [0, 0.5, 0] } ], "loop": true } }
+```
+
+**New channels**: `progress` (dashedArc reveal, 0..1), `ghost` (X-ray cutaway, 0..1), `clip` (glTF mixer time in seconds). All are keyframable like `position`.
+
+**New object types**:
+
+| Type | Key geometry fields |
+| --- | --- |
+| `arrow` | `length`, `headLength`, `headRadius`, `radius` (+ `bounce` driver) |
+| `dashedArc` | `from`, `to`, `arcHeight`, `dashes`, `tube`, `colorA`, `colorB`, `progress` |
+| `extrude` | `points: [[x,y], …]` (≥3), `depth` |
+| `emitter` | `count`, `shape: point\|sphere\|box`, `velocity`, `spread`, `gravity`, `colorStart`, `colorEnd`, `lifetime`, `particleSize`, `seed` (deterministic at any `t`) |
+
+**Materials**: `"shading": "toon"` (MeshToonMaterial), `"outline": { "color", "thickness" }` (inverted hull), `"ghost": 0..1` (cyan X-ray wireframe), `"clippingPlane": { "normal": [x,y,z], "constant": n, "space": "world"|"local" }`.
+
+**glTF**: `nodeName` (extract sub-object), `targetHeight` (normalize size), `autoGround` (box.min.y → y=0), `clip` (clip name/index) + `clipSpeed` (drives `mixer.setTime`).
+
+**Native 2D HUD** (drawn per-frame, shared by viewport + renders):
+
+```jsonc
+"overlays": [
+  { "id": "o1", "type": "calloutPill",  "start": 1, "end": 4, "text": "Why?", "anchor": [50, 25] },
+  { "id": "o2", "type": "stepBanner",   "start": 0, "end": 3, "step": 1, "text": "STEP 1" },
+  { "id": "o3", "type": "pointerArrow", "start": 2, "end": 5, "targetObjectId": "core", "color": "#ffe566" },
+  { "id": "o4", "type": "timer",        "start": 0, "end": 8, "anchor": [6, 6], "format": "mm:ss" }
+],
+"captions": { "words": [ { "text": "hello", "start": 0, "end": 0.6 } ], "highlightColor": "#ffe566", "fontSize": 78, "yPercent": 74 },
+"audio":    [ { "src": "./audio/track.mp3", "start": 0, "volume": 0.9 } ]
+```
+
+`pointerArrow` targets either screen `[x,y]` percent or a `targetObjectId` auto-projected each frame. Captions sit in the lower-middle safe band (9:16 Shorts friendly). `audio` is muxed by the CLI via `ffmpeg -shortest -movflags +faststart` (`--audio`).
+
+**Templates**: `public/templates/explainer-demo.json` is a full 9:16 demo of every field above (drivers, ghost cutaway, emitter, dashedArc, overlays, captions, camera cuts, pivot + loop). Regenerate all templates with `npm run gen:templates`.
+
+---
+
 ## 📦 Repository structure
 
 ```
 ├── index.html                  # entry page
 ├── public/templates/           # ready-to-play demo scene.json animations
 │   ├── orbital-cubes.json
-│   └── neon-showcase.json
+│   ├── neon-showcase.json
+│   └── explainer-demo.json     # 9:16 vertical demo of every v2 field
 ├── scripts/
-│   ├── headless-render.mjs     # Playwright CLI renderer (scene.json → video)
+│   ├── headless-render.mjs     # Playwright CLI renderer (video + contact sheets)
 │   ├── generate-templates.mjs  # regenerates the demo templates
-│   └── test-engine.mjs         # unit tests for schema + animation math
+│   └── test-engine.mjs         # unit tests for schema + animation math (Node 18+)
 └── src/
     ├── components/             # UI: Viewport, Toolbar, Outliner, Properties,
     │                           #     Timeline, SceneJsonPanel, RenderDialog
     ├── engine/                 # the JSON-driven core
     │   ├── buildSceneGraph.ts  # SceneJSON → three.js scene + applyTime(t)
     │   ├── createObject3D.ts   # ObjectConfig → Object3D (primitives/text/glTF)
-    │   ├── animation.ts        # keyframe sampling & interpolation (pure)
-    │   ├── renderer.ts         # deterministic frame-by-frame video renderer
+    │   ├── animation.ts        # keyframe sampling, drivers (pure)
+    │   ├── overlays.ts         # 2D HUD: callouts, banners, timer, captions
+    │   ├── renderer.ts         # deterministic video + contact-sheet renderer
     │   ├── lights.ts           # lighting presets & light rig builder
     │   ├── StudioAPI.ts        # window.StudioAPI implementation
     │   └── registry.ts         # id → Object3D bridge (React ⇄ imperative)
@@ -99,6 +182,7 @@ Everything is one JSON document. Validate it with `StudioAPI.validateScene(doc)`
 {
   "id": "hero",                 // required, unique
   "type": "box",                // box | sphere | cylinder | cone | plane | torus | text | gltf
+                                // | arrow | dashedArc | extrude | emitter
   "name": "Hero Cube",          // outliner label (defaults to id)
   "parent": "group_id",         // optional hierarchy
   "position": [0, 1, 0],        // meters
@@ -108,8 +192,10 @@ Everything is one JSON document. Validate it with `StudioAPI.validateScene(doc)`
   "castShadow": true,
   "receiveShadow": true,
   "geometry": { /* type-specific, all optional */ },
-  "material": { /* PBR */ },
+  "material": { /* PBR + toon/outline/ghost/clipping */ },
   "src": "https://…/model.glb", // required when type = "gltf"
+  "drivers": [ /* procedural motion rules — see AI Agent Quickstart */ ],
+  "constraints": [ /* lookAt / pivot — see AI Agent Quickstart */ ],
   "animation": { /* keyframe tracks */ }
 }
 ```
@@ -125,7 +211,11 @@ Everything is one JSON document. Validate it with `StudioAPI.validateScene(doc)`
 | `plane` | `width` (1), `height` (1) — usually paired with `rotation: [-1.5708, 0, 0]` |
 | `torus` | `radius` (0.5), `tube` (0.2), `tubularSegments` (16), `radialSegments` (48) |
 | `text` | `text` ("Text"), `size` (1), `depth` (0.2), `bevel` (false) — bundled font, offline-safe |
-| `gltf` | `src` required — `.glb`/`.gltf` URL (or blob: URL from drag-and-drop) |
+| `gltf` | `src` required — `.glb`/`.gltf` URL (or blob: URL from drag-and-drop); `nodeName`, `targetHeight`, `autoGround`, `clip`, `clipSpeed` |
+| `arrow` | `length` (1), `headLength` (0.3), `headRadius` (0.12), `radius` (0.05) — pair with `bounce` driver |
+| `dashedArc` | `from` ([-2,0,0]), `to` ([2,0,0]), `arcHeight` (1.5), `dashes` (16), `tube` (0.045), `colorA`, `colorB`, `progress` |
+| `extrude` | `points: [[x,y], …]` (≥3 required), `depth` (0.2) |
+| `emitter` | `count` (120), `shape` (point), `velocity`, `spread`, `gravity`, `colorStart`, `colorEnd`, `lifetime`, `particleSize`, `seed` |
 
 **Material** (`material`, all optional):
 
@@ -140,7 +230,11 @@ Everything is one JSON document. Validate it with `StudioAPI.validateScene(doc)`
   "emissiveIntensity": 1,
   "wireframe": false,
   "flatShading": false,
-  "side": "front"               // front | back | double
+  "side": "front",              // front | back | double
+  "shading": "standard",        // standard | toon (MeshToonMaterial)
+  "outline": { "color": "#101014", "thickness": 0.02 },  // inverted-hull toon outline
+  "ghost": 0.0,                 // 0..1 cyan X-ray cutaway (animatable channel)
+  "clippingPlane": { "normal": [1, 0, 0], "constant": 0, "space": "world" }
 }
 ```
 
@@ -168,6 +262,8 @@ Attach tracks to any object. Times are **seconds** from the start; values are `[
 - `step` — hold until the next keyframe (hard cut)
 
 Values outside the track clamp to the first/last keyframe. A channel with no track keeps the object's base transform.
+
+**Channels**: `position`, `rotation`, `scale`, `opacity` (numbers) plus `progress` (dashedArc reveal 0..1), `ghost` (X-ray 0..1), `clip` (glTF mixer seconds) — all `[x,y,z]` for transforms, plain numbers otherwise. A track may be a bare array or wrapped: `{ "keyframes": [...], "loop": true }` to wrap time instead of duplicating keys. Prefer **drivers** for continuous motion (see AI Agent Quickstart).
 
 ### Camera + camera cuts
 
@@ -279,8 +375,11 @@ Installed on `window` before React mounts. Every method is safe to call from `pa
 | --- | --- |
 | `renderVideo(options)` | Deterministic render → `Promise<{ ok, blob, url, filename, codec, width, height, fps, frames, elapsedMs }>` |
 | `renderVideoSerialized(options)` | Same but JSON-serializable with `base64` — **use this inside `page.evaluate`** |
+| `renderContactSheet(options)` | Fast QA → `{ ok, base64, width, height, times }` — labeled PNG grid of selected timestamps |
 | `screenshot()` | PNG data-URL of the current viewport |
 | `ready` | Promise resolved after the first frame is drawn |
+
+**`renderContactSheet` options:** `{ times?: number[], count?: 12, cols?: ≤4, cellWidth?: 320, scene? }` — renders only the requested timestamps (HUD/captions included per cell).
 
 **`renderVideo` options:** `{ fps?, width?, height?, format?: 'mp4'|'webm', bitrate?, scene?, download?, signal?, onProgress?, trackProgress?, includeBase64? }`
 
@@ -328,22 +427,36 @@ await browser.close()
 
 ## 🎬 Headless rendering from the CLI
 
-`scripts/headless-render.mjs` serves the built app, opens headless Chromium (software WebGL — works on CI runners), loads your `scene.json` and renders it to a video file.
+`scripts/headless-render.mjs` serves the built app, opens headless Chromium (software WebGL — works on CI runners), loads your `scene.json` and renders it to a video file. Node 18+ compatible (Playwright pinned to 1.61.x); browser resolution: `--chromium <path>` → `PLAYWRIGHT_CHROMIUM_PATH` → Playwright's chromium → `CHROME_BIN`/system Chrome.
 
 ```bash
 # one-time setup: get a browser
 npx playwright install chromium
 
-# render (builds dist/ automatically on first run)
-npm run render -- public/templates/orbital-cubes.json -o artifacts/orbit.mp4
+# full video (position args: <scene.json> <out>)
+node scripts/headless-render.mjs public/templates/orbital-cubes.json orbit.mp4 --duration 8 --fps 30
+node scripts/headless-render.mjs scene.json out.webm --width 1920 --height 1080 --fps 60
+node scripts/headless-render.mjs scene.json out.mp4 --audio          # mux scene.audio via ffmpeg
 
-# options
-node scripts/headless-render.mjs scene.json \
-  --format webm --fps 60 --width 1920 --height 1080 --bitrate 16 \
-  -o out.webm
+# fast QA — one labeled contact sheet instead of a video
+node scripts/headless-render.mjs scene.json sheet.png --sheet 0,1.5,3,4.5
+node scripts/headless-render.mjs scene.json sheet.png --sheet-count 12 --cols 4
+
+# offline sandboxes that block 127.0.0.1 (no HTTP server; data: module URLs)
+node scripts/headless-render.mjs scene.json out.mp4 --inline
 ```
 
-Exit code `0` on success, `1` on validation/browser/render failure — suitable for CI gates. Progress streams to stdout while the page renders at a fixed timestep.
+| Flag | Meaning |
+| --- | --- |
+| `--duration <s>` / `--fps <n>` | clip length / frame rate (from `settings` if omitted) |
+| `--width` / `--height` | output resolution |
+| `--sheet <t1,t2,…>` | render ONLY those timestamps into one labeled PNG grid |
+| `--sheet-count <n>` / `--cols <n>` | evenly spaced n frames (default 12, ≤4 columns) |
+| `--audio` | ffmpeg-mux `scene.audio` into MP4 (`-shortest -movflags +faststart`) |
+| `--inline` | `setContent()` + base64 `data:` modules — zero localhost |
+| `--chromium <path>` / `--no-sandbox` / `--headful` | browser controls |
+
+Exit code `0` on success, `1` on validation/browser/render failure — suitable for CI gates. WebCodecs timestamps are exact (`round(i·10⁶/fps)`), so ffprobe reports `frames == round(duration × fps)`.
 
 ### GitHub Actions example
 

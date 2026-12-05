@@ -257,6 +257,185 @@ function neonShowcase() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Demo 3 — Explainer (vertical 9:16, drivers + HUD + captions)        */
+/* ------------------------------------------------------------------ */
+
+function explainerDemo() {
+  const duration = 8
+  const fps = 30
+
+  return {
+    version: 1,
+    name: 'Explainer Demo (9:16)',
+    settings: {
+      fps,
+      duration,
+      width: 1080,
+      height: 1920,
+      background: '#0b0d14',
+      lighting: 'studio',
+      shadow: true,
+    },
+    camera: { position: [0, 2.6, 8.2], target: [0, 1.5, 0], fov: 45 },
+    cameraCuts: [{ time: 4.5, position: [0, 1.9, 5.2], target: [0, 1.4, 0], fov: 42 }],
+    objects: [
+      {
+        id: 'ground',
+        type: 'plane',
+        name: 'Ground',
+        position: [0, 0, 0],
+        rotation: [-Math.PI / 2, 0, 0],
+        geometry: { width: 16, height: 16 },
+        material: { color: '#14161f', roughness: 0.95, metalness: 0 },
+      },
+      {
+        id: 'core',
+        type: 'sphere',
+        name: 'Core (toon + keys + spin)',
+        position: [0, 1.5, 0],
+        geometry: { radius: 0.85, widthSegments: 40, heightSegments: 20 },
+        material: {
+          color: '#ff7a1a',
+          shading: 'toon',
+          outline: { color: '#141018', thickness: 0.035 },
+          emissive: '#ff5500',
+          emissiveIntensity: 0.6,
+        },
+        drivers: [{ type: 'spin', axis: 'y', speed: 0.7 }],
+        animation: {
+          scale: [
+            { time: 0, value: [1, 1, 1], easing: 'bezier' },
+            { time: duration / 2, value: [1.12, 1.12, 1.12], easing: 'bezier' },
+            { time: duration, value: [1, 1, 1], easing: 'bezier' },
+          ],
+        },
+      },
+      {
+        id: 'shell',
+        type: 'sphere',
+        name: 'Ghost cutaway shell',
+        position: [0, 1.5, 0],
+        geometry: { radius: 1.35, widthSegments: 32, heightSegments: 16 },
+        material: { color: '#38e6ff', ghost: 0.75 },
+        drivers: [{ type: 'oscillate', prop: 'position', axis: 'y', amp: 0.12, freq: 0.45 }],
+        animation: {
+          ghost: [
+            { time: 0, value: 0.8 },
+            { time: 3, value: 0.12 },
+            { time: duration, value: 0.35 },
+          ],
+        },
+      },
+      {
+        id: 'satellite',
+        type: 'box',
+        name: 'Orbiting satellite (driver + lookAt)',
+        position: [3, 1.5, 0],
+        scale: [0.55, 0.3, 0.3],
+        geometry: { width: 1, height: 1, depth: 1 },
+        material: { color: '#9be7ff', roughness: 0.3, metalness: 0.4, emissive: '#1b6f8a', emissiveIntensity: 0.8 },
+        drivers: [{ type: 'orbit', center: [0, 1.5, 0], radius: 3.1, speed: 0.9 }],
+        constraints: [{ type: 'lookAt', targetId: 'core' }],
+      },
+      {
+        id: 'arrowUp',
+        type: 'arrow',
+        name: 'Bounce arrow (driver)',
+        position: [-2.9, 0.55, 1.4],
+        geometry: { length: 1.4, headLength: 0.45, headRadius: 0.2, radius: 0.08 },
+        material: { color: '#ffe566', shading: 'toon', outline: { color: '#141018', thickness: 0.03 } },
+        drivers: [{ type: 'bounce', amp: 0.5, freq: 1.1 }],
+      },
+      {
+        id: 'arc',
+        type: 'dashedArc',
+        name: 'Progress arc (keyframed reveal)',
+        geometry: {
+          from: [-3.6, 0.35, 0.6],
+          to: [3.6, 0.35, 0.6],
+          arcHeight: 2.9,
+          dashes: 20,
+          tube: 0.05,
+          colorA: '#ffffff',
+          colorB: '#ff7a1a',
+        },
+        material: { color: '#ffffff' },
+        animation: {
+          progress: [
+            { time: 0.4, value: 0 },
+            { time: 4.2, value: 1 },
+          ],
+        },
+      },
+      {
+        id: 'sparks',
+        type: 'emitter',
+        name: 'Spark emitter (deterministic)',
+        position: [0, 2.9, 0],
+        geometry: {
+          count: 150,
+          shape: 'sphere',
+          velocity: [0, 1.4, 0],
+          spread: 0.55,
+          gravity: -3.4,
+          colorStart: '#ffd54a',
+          colorEnd: '#ff4a2d',
+          lifetime: 1.7,
+          particleSize: 0.075,
+          seed: 7,
+        },
+      },
+      {
+        id: 'sign',
+        type: 'box',
+        name: 'Hinged sign (pivot + loop keys)',
+        position: [-1.7, 0.9, -0.8],
+        geometry: { width: 1.5, height: 0.75, depth: 0.1 },
+        material: { color: '#23263a', roughness: 0.7, emissive: '#2c3350', emissiveIntensity: 0.5 },
+        constraints: [{ type: 'pivot', offset: [0, 0.6, 0] }],
+        animation: {
+          rotation: {
+            keyframes: [
+              { time: 0, value: [0, -0.55, 0], easing: 'bezier' },
+              { time: 2, value: [0, 0.55, 0], easing: 'bezier' },
+            ],
+            loop: true,
+          },
+        },
+      },
+    ],
+    overlays: [
+      { id: 'banner1', type: 'stepBanner', start: 0.3, end: 4.4, step: 1, text: 'DRIVERS REPLACE KEYFRAMES' },
+      { id: 'banner2', type: 'stepBanner', start: 4.5, end: 7.8, step: 2, text: 'HUD + CAPTIONS + CUTS' },
+      { id: 'pill', type: 'calloutPill', start: 1.4, end: 4.2, text: 'One orbit rule = 100s of keys', anchor: [50, 24] },
+      { id: 'point', type: 'pointerArrow', start: 4.8, end: 7.4, targetObjectId: 'core', color: '#ffe566' },
+      { id: 'clock', type: 'timer', start: 0, end: duration, anchor: [6, 6], format: 'mm:ss' },
+    ],
+    captions: {
+      words: [
+        { text: 'This', start: 0.2, end: 0.5 },
+        { text: 'whole', start: 0.5, end: 0.9 },
+        { text: 'explainer', start: 0.9, end: 1.5 },
+        { text: 'runs', start: 1.5, end: 1.9 },
+        { text: 'on', start: 1.9, end: 2.2 },
+        { text: 'declarative', start: 2.2, end: 3.0 },
+        { text: 'JSON', start: 3.0, end: 3.5 },
+        { text: '—', start: 3.5, end: 3.8 },
+        { text: 'drivers,', start: 3.8, end: 4.4 },
+        { text: 'ghost', start: 4.4, end: 4.9 },
+        { text: 'cutaways,', start: 4.9, end: 5.6 },
+        { text: 'emitters', start: 5.6, end: 6.3 },
+        { text: 'and', start: 6.3, end: 6.6 },
+        { text: 'captions.', start: 6.6, end: 7.4 },
+      ],
+      highlightColor: '#ffe566',
+      fontSize: 78,
+      yPercent: 74,
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ */
 
 function hsl(h, s, l) {
   const a = s * Math.min(l, 1 - l)
@@ -271,6 +450,7 @@ function hsl(h, s, l) {
 const scenes = [
   ['orbital-cubes.json', orbitalCubes()],
   ['neon-showcase.json', neonShowcase()],
+  ['explainer-demo.json', explainerDemo()],
 ]
 
 for (const [name, scene] of scenes) {

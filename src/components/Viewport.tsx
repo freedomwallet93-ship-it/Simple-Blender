@@ -7,12 +7,13 @@
 
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { OrbitControls, TransformControls, Grid, GizmoHelper, GizmoViewport } from '@react-three/drei'
-import { useEffect, useMemo, useReducer, type FC } from 'react'
+import { useEffect, useMemo, useReducer, useRef, type FC, type RefObject } from 'react'
 import * as THREE from 'three'
 import type { ObjectConfig, SceneJSON, Vec3 } from '../schema/sceneSchema'
 import { applyObjectConfig, createObject3D, disposeObject } from '../engine/createObject3D'
 import { buildLights, disposeLights, getPresetLights } from '../engine/lights'
-import { applyTimeToRoot, cameraHasAnimation, sampleCamera } from '../engine/buildSceneGraph'
+import { applyTimeToRoot, cameraHasAnimation, collectSceneObjects } from '../engine/buildSceneGraph'
+import { drawHud } from '../engine/overlays'
 import { registry, viewport } from '../engine/registry'
 import { applyCameraBase, signalStudioReady } from '../engine/StudioAPI'
 import { getDuration, getState, useStudio } from '../store'
@@ -136,17 +137,93 @@ const AnimationDriver: FC = () => {
     }
 
     const camAnim = cameraHasAnimation(s.scene)
-    applyTimeToRoot(threeScene, threeCamera, s.scene, s.time, {
+    const result = applyTimeToRoot(threeScene, threeCamera, s.scene, s.time, {
       skipId: s.gizmoDragging ? s.selectedId : null,
       applyCamera: camAnim,
     })
 
-    // keep orbit-controls in sync with animated camera so damping doesn't fight it
-    if (camAnim && controls) {
-      const sample = sampleCamera(s.scene, s.time)
-      controls.target.set(sample.target[0], sample.target[1], sample.target[2])
+    // keep orbit-controls in sync with animated / constrained camera
+    if (camAnim && controls && result.cameraTarget) {
+      controls.target.set(result.cameraTarget[0], result.cameraTarget[1], result.cameraTarget[2])
     }
   })
+
+  return null
+}
+
+/* ------------------------------------------------------------------ */
+/* 2D HUD + audio layers                                               */
+/* ------------------------------------------------------------------ */
+
+/** Draws overlays + captions onto a DOM canvas every frame (pointer-events: none). */
+const HudLayer: FC<{ canvasRef: RefObject<HTMLCanvasElement | null> }> = ({ canvasRef }) => {
+  const camera = useThree((s) => s.camera)
+  const threeScene = useThree((s) => s.scene)
+
+  useFrame(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const st = getState()
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr))
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr))
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w
+      canvas.height = h
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    drawHud(ctx, st.scene, st.time, camera, w, h, collectSceneObjects(threeScene))
+  })
+
+  return null
+}
+
+/** Preview of scene.audio tracks during interactive playback. */
+const AudioLayer: FC = () => {
+  const audio = useStudio((s) => s.scene.audio)
+  const epoch = useStudio((s) => s.sceneEpoch)
+  const playing = useStudio((s) => s.playing)
+  const time = useStudio((s) => s.time)
+  const refs = useRef<HTMLAudioElement[]>([])
+
+  useEffect(() => {
+    refs.current.forEach((a) => {
+      a.pause()
+      a.removeAttribute('src')
+    })
+    refs.current = (audio ?? []).map((track) => {
+      const a = new Audio(track.src)
+      a.volume = Math.min(1, Math.max(0, track.volume ?? 1))
+      a.preload = 'auto'
+      return a
+    })
+    return () => {
+      refs.current.forEach((a) => {
+        a.pause()
+        a.removeAttribute('src')
+      })
+      refs.current = []
+    }
+  }, [audio, epoch])
+
+  useEffect(() => {
+    const tracks = audio ?? []
+    for (let i = 0; i < refs.current.length; i++) {
+      const a = refs.current[i]
+      const track = tracks[i]
+      if (!track) continue
+      const local = time - (track.start ?? 0)
+      if (playing && local >= 0) {
+        if (Math.abs(a.currentTime - local) > 0.3) a.currentTime = local
+        if (a.paused) a.play().catch(() => undefined)
+      } else {
+        if (!a.paused) a.pause()
+        const target = Math.max(0, local)
+        if (Math.abs(a.currentTime - target) > 0.3) a.currentTime = target
+      }
+    }
+  }, [playing, time, audio])
 
   return null
 }
@@ -165,15 +242,20 @@ const Gizmo: FC = () => {
 
   if (!object) return null
 
+  // pivot (hinge) objects carry their rotation on the hinge group
+  const rotObj = (object.userData.hinge as THREE.Object3D | undefined) ?? object
+  // rotate mode must attach to the hinge so drags match the constraint
+  const attach = mode === 'rotate' ? rotObj : object
+
   const readChannel = (): { channel: 'position' | 'rotation' | 'scale'; value: Vec3 } => {
-    if (mode === 'rotate') return { channel: 'rotation', value: [object.rotation.x, object.rotation.y, object.rotation.z] }
+    if (mode === 'rotate') return { channel: 'rotation', value: [rotObj.rotation.x, rotObj.rotation.y, rotObj.rotation.z] }
     if (mode === 'scale') return { channel: 'scale', value: [object.scale.x, object.scale.y, object.scale.z] }
     return { channel: 'position', value: [object.position.x, object.position.y, object.position.z] }
   }
 
   return (
     <TransformControls
-      object={object}
+      object={attach}
       mode={mode}
       size={0.9}
       onMouseDown={() => {
@@ -203,7 +285,7 @@ const Gizmo: FC = () => {
 /* Viewport contents                                                   */
 /* ------------------------------------------------------------------ */
 
-const ViewportContent: FC = () => {
+const ViewportContent: FC<{ hudRef: RefObject<HTMLCanvasElement | null> }> = ({ hudRef }) => {
   const scene = useStudio((s) => s.scene)
   const epoch = useStudio((s) => s.sceneEpoch)
   const showGrid = useStudio((s) => s.showGrid)
@@ -255,6 +337,8 @@ const ViewportContent: FC = () => {
       <SelectionOutline />
       <Gizmo />
       <AnimationDriver />
+      <HudLayer canvasRef={hudRef} />
+      <AudioLayer />
 
       <OrbitControls
         makeDefault
@@ -287,6 +371,7 @@ function isModelFile(name: string): boolean {
 export function Viewport() {
   const addObject = useStudio((s) => s.addObject)
   const select = useStudio((s) => s.select)
+  const hudRef = useRef<HTMLCanvasElement | null>(null)
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
@@ -323,6 +408,7 @@ export function Viewport() {
           gl.shadowMap.type = THREE.PCFSoftShadowMap
           gl.outputColorSpace = THREE.SRGBColorSpace
           gl.toneMapping = THREE.NoToneMapping
+          gl.localClippingEnabled = true // clipping-plane cutaways
           setTimeout(() => signalStudioReady(), 0)
         }}
         onPointerMissed={() => {
@@ -331,8 +417,10 @@ export function Viewport() {
           select(null)
         }}
       >
-        <ViewportContent />
+        <ViewportContent hudRef={hudRef} />
       </Canvas>
+
+      <canvas ref={hudRef} className="hud-overlay" />
 
       <div className="viewport-hint">
         LMB orbit · RMB pan · wheel zoom · <b>G/R/S</b> gizmo · <b>Space</b> play · <b>Del</b> delete

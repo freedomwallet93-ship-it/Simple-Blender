@@ -8,14 +8,15 @@
  */
 
 import { create } from 'zustand'
-import type { CameraConfig, Easing, Keyframe, ObjectConfig, SceneJSON, SceneSettings, Vec3 } from './schema/sceneSchema'
+import type { CameraConfig, Easing, Keyframe, ObjectAnimation, ObjectConfig, SceneJSON, SceneSettings, Vec3 } from './schema/sceneSchema'
 import { createDefaultScene, parseScene, SCENE_VERSION, validateScene, type ValidationResult } from './schema/sceneSchema'
 import { findKeyframeIndex, removeKeyframeAt, upsertKeyframe, type TrackValue } from './engine/animation'
+import { unwrapTrack, type Track } from './schema/sceneSchema'
 import { getPresetLights } from './engine/lights'
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
 export type TransformChannel = 'position' | 'rotation' | 'scale'
-export type ObjectChannel = TransformChannel | 'opacity'
+export type ObjectChannel = TransformChannel | 'opacity' | 'progress' | 'ghost' | 'clip'
 export type CameraChannel = 'position' | 'target' | 'fov'
 
 const MAX_UNDO = 60
@@ -261,8 +262,8 @@ export const useStudio = create<StudioState>((set, get) => {
       pushUndo()
       set((s) => ({
         scene: replaceObject(s.scene, id, (o) => {
-          const anim = { ...(o.animation ?? {}) }
-          anim[channel] = upsertKeyframe(anim[channel] as Keyframe[] | undefined, time, value, easing)
+          const anim: ObjectAnimation = { ...(o.animation ?? {}) }
+          anim[channel] = rewrapTrack(anim[channel], (kf) => upsertKeyframe(kf, time, value, easing))
           return { ...o, animation: anim }
         }),
       }))
@@ -272,10 +273,10 @@ export const useStudio = create<StudioState>((set, get) => {
       pushUndo()
       set((s) => ({
         scene: replaceObject(s.scene, id, (o) => {
-          const anim = { ...(o.animation ?? {}) }
-          const next = removeKeyframeAt(anim[channel] as Keyframe[] | undefined, time)
+          const anim: ObjectAnimation = { ...(o.animation ?? {}) }
+          const next = removeKeyframeAt(unwrapTrack(anim[channel]).keyframes, time)
           if (next.length === 0) delete anim[channel]
-          else anim[channel] = next
+          else anim[channel] = rewrapTrack(anim[channel], () => next)
           if (Object.keys(anim).length === 0) {
             const { animation: _drop, ...rest } = o
             return rest as ObjectConfig
@@ -290,7 +291,7 @@ export const useStudio = create<StudioState>((set, get) => {
       set((s) => {
         const cam = s.scene.camera
         const anim = { ...(cam.animation ?? {}) }
-        anim[channel] = upsertKeyframe(anim[channel] as Keyframe[] | undefined, time, value, easing)
+        anim[channel] = rewrapTrack(anim[channel], (kf) => upsertKeyframe(kf, time, value, easing))
         return { scene: { ...s.scene, camera: { ...cam, animation: anim } } }
       })
     },
@@ -300,9 +301,9 @@ export const useStudio = create<StudioState>((set, get) => {
       set((s) => {
         const cam = s.scene.camera
         const anim = { ...(cam.animation ?? {}) }
-        const next = removeKeyframeAt(anim[channel] as Keyframe[] | undefined, time)
+        const next = removeKeyframeAt(unwrapTrack(anim[channel]).keyframes, time)
         if (next.length === 0) delete anim[channel]
-        else anim[channel] = next
+        else anim[channel] = rewrapTrack(anim[channel], () => next)
         const camera: CameraConfig = { ...cam }
         if (Object.keys(anim).length === 0) delete camera.animation
         else camera.animation = anim
@@ -390,14 +391,24 @@ export function getSceneSnapshot(): SceneJSON {
   return deepClone(getState().scene)
 }
 
+/**
+ * Re-wrap a mutated keyframe array back into the track's original shape,
+ * preserving a `loop: true` flag.
+ */
+function rewrapTrack(track: Track | undefined, mutate: (kf: Keyframe[]) => Keyframe[]): Track {
+  const { keyframes, loop } = unwrapTrack(track)
+  const next = mutate(keyframes)
+  return loop ? { keyframes: next, loop: true } : next
+}
+
 /** Toggle a keyframe for an object channel at the current time. */
 export function toggleObjectKeyframe(id: string, channel: ObjectChannel) {
   const st = getState()
   const obj = st.scene.objects.find((o) => o.id === id)
   if (!obj) return
-  const track = (obj.animation?.[channel] as Keyframe[] | undefined) ?? undefined
+  const track = obj.animation?.[channel]
   const t = st.time
-  if (findKeyframeIndex(track, t) >= 0) {
+  if (findKeyframeIndex(unwrapTrack(track).keyframes, t) >= 0) {
     st.removeKeyframe(id, channel, t)
   } else {
     const value = valueForObjectChannel(obj, channel)
@@ -408,9 +419,9 @@ export function toggleObjectKeyframe(id: string, channel: ObjectChannel) {
 
 export function toggleCameraKeyframe(channel: CameraChannel) {
   const st = getState()
-  const track = st.scene.camera.animation?.[channel] as Keyframe[] | undefined
+  const track = st.scene.camera.animation?.[channel]
   const t = st.time
-  if (findKeyframeIndex(track, t) >= 0) {
+  if (findKeyframeIndex(unwrapTrack(track).keyframes, t) >= 0) {
     st.removeCameraKeyframe(channel, t)
   } else {
     const cam = st.scene.camera
@@ -432,6 +443,12 @@ function valueForObjectChannel(obj: ObjectConfig, channel: ObjectChannel): Track
       return [...(obj.scale ?? [1, 1, 1])] as Vec3
     case 'opacity':
       return obj.material?.opacity ?? 1
+    case 'progress':
+      return obj.geometry?.progress ?? 1
+    case 'ghost':
+      return obj.material?.ghost ?? 0
+    case 'clip':
+      return obj.material?.clippingPlane?.constant ?? 0
   }
 }
 
