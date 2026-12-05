@@ -1,0 +1,407 @@
+{
+  "version": 1,
+  "name": "Neon Showcase",
+  "settings": {
+    "fps": 30,
+    "duration": 8,
+    "width": 1280,
+    "height": 720,
+    "background": "#07070d",
+    "lighting": "cyberpunk",
+    "shadow": true
+  },
+  "camera": {
+    "position": [
+      6,
+      3,
+      8
+    ],
+    "target": [
+      0,
+      1,
+      0
+    ],
+    "fov": 50
+  },
+  "cameraCuts": [
+    {
+      "time": 0,
+      "position": [
+        7.5,
+        3.4,
+        7.5
+      ],
+      "target": [
+        0,
+        1,
+        0
+      ],
+      "fov": 48
+    },
+    {
+      "time": 3,
+      "position": [
+        0,
+        1.6,
+        6.4
+      ],
+      "target": [
+        0,
+        1.1,
+        0
+      ],
+      "fov": 38
+    },
+    {
+      "time": 5.5,
+      "position": [
+        3.5,
+        7.5,
+        3.5
+      ],
+      "target": [
+        0,
+        0.6,
+        0
+      ],
+      "fov": 55
+    }
+  ],
+  "objects": [
+    {
+      "id": "floor",
+      "type": "plane",
+      "name": "Neon Floor",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        -1.5707963267948966,
+        0,
+        0
+      ],
+      "scale": [
+        40,
+        40,
+        1
+      ],
+      "material": {
+        "color": "#0b0b12",
+        "roughness": 0.35,
+        "metalness": 0.85
+      },
+      "castShadow": false,
+      "receiveShadow": true
+    },
+    {
+      "id": "title",
+      "type": "text",
+      "name": "Title",
+      "position": [
+        0,
+        2.6,
+        0
+      ],
+      "geometry": {
+        "text": "NEON",
+        "size": 1.35,
+        "depth": 0.28,
+        "bevel": false
+      },
+      "material": {
+        "color": "#ff2d95",
+        "emissive": "#ff2d95",
+        "emissiveIntensity": 2.2,
+        "roughness": 0.3,
+        "metalness": 0.2
+      },
+      "animation": {
+        "opacity": [
+          {
+            "time": 0,
+            "value": 0.15,
+            "easing": "bezier"
+          },
+          {
+            "time": 1.2,
+            "value": 1,
+            "easing": "bezier"
+          },
+          {
+            "time": 6.4,
+            "value": 1,
+            "easing": "bezier"
+          },
+          {
+            "time": 7.8,
+            "value": 0.15,
+            "easing": "bezier"
+          }
+        ]
+      }
+    },
+    {
+      "id": "knot",
+      "type": "torus",
+      "name": "Torus Knot",
+      "position": [
+        0,
+        1.1,
+        0
+      ],
+      "scale": [
+        1.6,
+        1.6,
+        1.6
+      ],
+      "geometry": {
+        "radius": 0.8,
+        "tube": 0.26,
+        "tubularSegments": 96,
+        "radialSegments": 20
+      },
+      "material": {
+        "color": "#101018",
+        "roughness": 0.15,
+        "metalness": 0.95,
+        "emissive": "#2de1ff",
+        "emissiveIntensity": 0.9
+      },
+      "animation": {
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              12.566370614359172,
+              0
+            ],
+            "easing": "linear"
+          }
+        ],
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              0,
+              1.7,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              0,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          }
+        ]
+      }
+    },
+    {
+      "id": "orb_left",
+      "type": "sphere",
+      "name": "Pink Orb",
+      "position": [
+        -2.6,
+        0.7,
+        1.2
+      ],
+      "geometry": {
+        "radius": 0.7
+      },
+      "material": {
+        "color": "#140a12",
+        "roughness": 0.25,
+        "metalness": 0.4,
+        "emissive": "#ff2d95",
+        "emissiveIntensity": 1.6
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              -2.6,
+              0.7,
+              1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              -2.6,
+              1.5,
+              1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              -2.6,
+              0.7,
+              1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              -2.6,
+              1.5,
+              1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              -2.6,
+              0.7,
+              1.2
+            ],
+            "easing": "bezier"
+          }
+        ]
+      }
+    },
+    {
+      "id": "orb_right",
+      "type": "sphere",
+      "name": "Cyan Orb",
+      "position": [
+        2.6,
+        0.7,
+        -1.2
+      ],
+      "geometry": {
+        "radius": 0.7
+      },
+      "material": {
+        "color": "#0a1416",
+        "roughness": 0.25,
+        "metalness": 0.4,
+        "emissive": "#2de1ff",
+        "emissiveIntensity": 1.6
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              2.6,
+              1.5,
+              -1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              2.6,
+              0.7,
+              -1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              2.6,
+              1.5,
+              -1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              2.6,
+              0.7,
+              -1.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              2.6,
+              1.5,
+              -1.2
+            ],
+            "easing": "bezier"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pillar_a",
+      "type": "cylinder",
+      "name": "Pillar L",
+      "position": [
+        -4.4,
+        1.5,
+        -3
+      ],
+      "scale": [
+        0.35,
+        3,
+        0.35
+      ],
+      "material": {
+        "color": "#12121c",
+        "roughness": 0.4,
+        "metalness": 0.8,
+        "emissive": "#7b2dff",
+        "emissiveIntensity": 0.8
+      }
+    },
+    {
+      "id": "pillar_b",
+      "type": "cylinder",
+      "name": "Pillar R",
+      "position": [
+        4.4,
+        1.5,
+        -3
+      ],
+      "scale": [
+        0.35,
+        3,
+        0.35
+      ],
+      "material": {
+        "color": "#12121c",
+        "roughness": 0.4,
+        "metalness": 0.8,
+        "emissive": "#7b2dff",
+        "emissiveIntensity": 0.8
+      }
+    }
+  ]
+}

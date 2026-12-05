@@ -1,0 +1,16 @@
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+.DS_Store
+*.log
+npm-debug.log*
+
+# rendered videos / screenshots stay out of git
+*.mp4
+*.webm
+artifacts/
+test-results/
+playwright-report/
+playwright/.cache/

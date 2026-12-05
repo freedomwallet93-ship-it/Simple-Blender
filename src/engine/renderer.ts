@@ -1,0 +1,415 @@
+/**
+ * renderer.ts — deterministic, frame-by-frame client-side video rendering.
+ *
+ * The renderer never touches React: it builds a standalone SceneGraph from
+ * the scene document, steps through every frame at a FIXED deltaTime
+ * (t = frame / fps — immune to slow machines / dropped frames), renders it
+ * into an offscreen canvas with its own WebGLRenderer, and encodes the
+ * frames with WebCodecs + mp4-muxer / webm-muxer.
+ *
+ * Fallbacks: if WebCodecs is unavailable (or the codec is unsupported) it
+ * falls back to MediaRecorder (slower, wall-clock paced, still correct in
+ * content because frame times are sampled at fixed t).
+ */
+
+import * as THREE from 'three'
+import type { SceneJSON } from '../schema/sceneSchema'
+import { withSceneDefaults } from '../schema/sceneSchema'
+import { buildSceneGraph } from './buildSceneGraph'
+import { getState } from '../store'
+
+/* ------------------------------------------------------------------ */
+/* Public types                                                        */
+/* ------------------------------------------------------------------ */
+
+export type VideoFormat = 'mp4' | 'webm'
+
+export interface RenderProgress {
+  frame: number
+  total: number
+  percent: number
+  phase: 'setup' | 'render' | 'encode' | 'finalize'
+}
+
+export interface RenderVideoOptions {
+  fps?: number
+  width?: number
+  height?: number
+  format?: VideoFormat
+  bitrate?: number
+  /** Override the scene document (defaults to the current studio scene). */
+  scene?: SceneJSON
+  onProgress?: (p: RenderProgress) => void
+  /** Mirror progress onto `window.__studioRenderProgress` (for headless polling). */
+  trackProgress?: boolean
+  /** Trigger a browser download when finished. */
+  download?: boolean
+  /** Include a base64 copy of the video in the result (used by headless/Playwright). */
+  includeBase64?: boolean
+  /** Abort mid-render. */
+  signal?: AbortSignal
+}
+
+export interface RenderVideoResult {
+  ok: boolean
+  error?: string
+  blob?: Blob
+  url?: string
+  filename?: string
+  base64?: string
+  codec?: string
+  width?: number
+  height?: number
+  fps?: number
+  frames?: number
+  duration?: number
+  elapsedMs?: number
+}
+
+/* ------------------------------------------------------------------ */
+/* Small utilities                                                     */
+/* ------------------------------------------------------------------ */
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const nextAnimationFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
+
+function toEven(n: number): number {
+  const v = Math.max(16, Math.round(n))
+  return v % 2 === 0 ? v : v + 1
+}
+
+function slugify(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'scene'
+  )
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader()
+    fr.onload = () => resolve((fr.result as string).split(',')[1] ?? '')
+    fr.onerror = () => reject(fr.error)
+    fr.readAsDataURL(blob)
+  })
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+/* ------------------------------------------------------------------ */
+/* Codec negotiation                                                   */
+/* ------------------------------------------------------------------ */
+
+interface EncoderPlan {
+  kind: 'webcodecs'
+  codec: string
+  mux: 'mp4' | 'webm'
+  mime: string
+}
+
+const AVC_CANDIDATES = ['avc1.42001f', 'avc1.4d0028', 'avc1.640032', 'avc1.42E01E']
+const VP_CANDIDATES: { codec: string; muxCodec: 'V_VP8' | 'V_VP9'; mime: string }[] = [
+  { codec: 'vp8', muxCodec: 'V_VP8', mime: 'video/webm' },
+  { codec: 'vp09.00.10.08', muxCodec: 'V_VP9', mime: 'video/webm' },
+]
+
+async function pickEncoderPlan(width: number, height: number, fps: number, bitrate: number, format: VideoFormat): Promise<EncoderPlan | null> {
+  const VE = (window as any).VideoEncoder
+  if (typeof VE !== 'function' || typeof (window as any).VideoFrame !== 'function') return null
+
+  const tryCodec = async (codec: string, mux: 'mp4' | 'webm') => {
+    try {
+      const support = await VE.isConfigSupported({
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        ...(mux === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
+      })
+      return support?.supported === true
+    } catch {
+      return false
+    }
+  }
+
+  if (format === 'mp4') {
+    for (const codec of AVC_CANDIDATES) {
+      if (await tryCodec(codec, 'mp4')) return { kind: 'webcodecs', codec, mux: 'mp4', mime: 'video/mp4' }
+    }
+    // fall back to webm if H.264 is unavailable
+    for (const c of VP_CANDIDATES) {
+      if (await tryCodec(c.codec, 'webm')) return { kind: 'webcodecs', codec: c.codec, mux: 'webm', mime: c.mime }
+    }
+  } else {
+    for (const c of VP_CANDIDATES) {
+      if (await tryCodec(c.codec, 'webm')) return { kind: 'webcodecs', codec: c.codec, mux: 'webm', mime: c.mime }
+    }
+    for (const codec of AVC_CANDIDATES) {
+      if (await tryCodec(codec, 'mp4')) return { kind: 'webcodecs', codec, mux: 'mp4', mime: 'video/mp4' }
+    }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ */
+/* Main entry point                                                    */
+/* ------------------------------------------------------------------ */
+
+export async function renderVideo(options: RenderVideoOptions = {}): Promise<RenderVideoResult> {
+  const startedAt = performance.now()
+  const doc = withSceneDefaults(options.scene ?? getState().scene)
+
+  const fps = Math.max(1, Math.round(options.fps ?? doc.settings?.fps ?? 30))
+  const width = toEven(options.width ?? doc.settings?.width ?? 1280)
+  const height = toEven(options.height ?? doc.settings?.height ?? 720)
+  const requestedFormat: VideoFormat = options.format ?? 'mp4'
+  const bitrate = options.bitrate ?? 8_000_000
+  const duration = doc.settings?.duration ?? 5
+  const total = Math.max(1, Math.round(duration * fps))
+
+  const progress = (p: RenderProgress) => {
+    if (options.trackProgress !== false) {
+      ;(window as any).__studioRenderProgress = { ...p, updatedAt: Date.now() }
+    }
+    options.onProgress?.(p)
+  }
+
+  progress({ frame: 0, total, percent: 0, phase: 'setup' })
+
+  if (options.signal?.aborted) return { ok: false, error: 'aborted' }
+
+  /* --- build a standalone scene + renderer --- */
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+
+  let renderer: THREE.WebGLRenderer
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
+  } catch (e) {
+    return { ok: false, error: `WebGL unavailable: ${(e as Error).message}` }
+  }
+  renderer.setPixelRatio(1)
+  renderer.setSize(width, height, false)
+  renderer.shadowMap.enabled = doc.settings?.shadow !== false
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+  renderer.toneMapping = THREE.NoToneMapping
+
+  const graph = buildSceneGraph(doc)
+  // aspect matches output
+  graph.camera.aspect = width / height
+  graph.camera.updateProjectionMatrix()
+
+  const renderFrame = (t: number) => {
+    graph.applyTime(t)
+    renderer.render(graph.scene, graph.camera)
+  }
+
+  const filename = `${slugify(doc.name ?? 'scene')}-${width}x${height}-${fps}fps.${requestedFormat}`
+
+  try {
+    const plan = await pickEncoderPlan(width, height, fps, bitrate, requestedFormat)
+
+    let result: { blob: Blob; codec: string }
+    if (plan) {
+      result = await encodeWithWebCodecs({ canvas, renderFrame, total, fps, width, height, bitrate, plan, progress, signal: options.signal })
+    } else {
+      result = await encodeWithMediaRecorder({ canvas, renderFrame, total, fps, plan: { mime: requestedFormat === 'mp4' ? 'video/mp4' : 'video/webm' }, progress, signal: options.signal })
+    }
+
+    const url = URL.createObjectURL(result.blob)
+    if (options.download) downloadBlob(result.blob, filename)
+
+    const base64 = options.includeBase64 ? await blobToBase64(result.blob) : undefined
+
+    progress({ frame: total, total, percent: 100, phase: 'finalize' })
+
+    return {
+      ok: true,
+      blob: result.blob,
+      url,
+      filename,
+      base64,
+      codec: result.codec,
+      width,
+      height,
+      fps,
+      frames: total,
+      duration: total / fps,
+      elapsedMs: Math.round(performance.now() - startedAt),
+    }
+  } catch (e) {
+    const msg = (e as Error)?.message ?? String(e)
+    return { ok: false, error: msg === 'aborted' ? 'aborted' : `Render failed: ${msg}` }
+  } finally {
+    graph.dispose()
+    renderer.dispose()
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* WebCodecs path                                                      */
+/* ------------------------------------------------------------------ */
+
+async function encodeWithWebCodecs(args: {
+  canvas: HTMLCanvasElement
+  renderFrame: (t: number) => void
+  total: number
+  fps: number
+  width: number
+  height: number
+  bitrate: number
+  plan: EncoderPlan
+  progress: (p: RenderProgress) => void
+  signal?: AbortSignal
+}): Promise<{ blob: Blob; codec: string }> {
+  const { canvas, renderFrame, total, fps, width, height, bitrate, plan, progress, signal } = args
+
+  // dynamic import keeps the initial bundle lean
+  let muxer: any
+  let target: any
+  if (plan.mux === 'mp4') {
+    const mod = await import('mp4-muxer')
+    target = new mod.ArrayBufferTarget()
+    muxer = new mod.Muxer({
+      target,
+      video: { codec: 'avc', width, height, frameRate: fps },
+      fastStart: 'in-memory',
+      firstTimestampBehavior: 'offset',
+    })
+  } else {
+    const mod = await import('webm-muxer')
+    target = new mod.ArrayBufferTarget()
+    const webmCodec = plan.codec.startsWith('vp09') ? 'V_VP9' : plan.codec.startsWith('avc') ? 'V_VP8' : plan.codec === 'vp8' ? 'V_VP8' : 'V_VP9'
+    muxer = new mod.Muxer({
+      target,
+      video: { codec: webmCodec as any, width, height, frameRate: fps },
+      firstTimestampBehavior: 'offset',
+    })
+  }
+
+  let encodeError: Error | null = null
+  const VideoEncoderCtor = (window as any).VideoEncoder
+  const VideoFrameCtor = (window as any).VideoFrame
+
+  const encoder = new VideoEncoderCtor({
+    output: (chunk: any, meta: any) => muxer.addVideoChunk(chunk, meta),
+    error: (e: any) => {
+      encodeError = e instanceof Error ? e : new Error(String(e))
+    },
+  })
+
+  encoder.configure({
+    codec: plan.codec,
+    width,
+    height,
+    bitrate,
+    framerate: fps,
+    latencyMode: 'quality',
+    ...(plan.mux === 'mp4' ? { avc: { format: 'avc' } } : {}),
+  })
+
+  const usPerFrame = Math.round(1_000_000 / fps)
+  const keyInterval = Math.max(1, fps * 2)
+
+  for (let i = 0; i < total; i++) {
+    if (signal?.aborted) {
+      try {
+        encoder.close()
+      } catch {
+        /* ignore */
+      }
+      throw new Error('aborted')
+    }
+    if (encodeError) throw encodeError
+
+    renderFrame(i / fps)
+
+    const frame = new VideoFrameCtor(canvas, { timestamp: i * usPerFrame, duration: usPerFrame })
+    encoder.encode(frame, { keyFrame: i % keyInterval === 0 })
+    frame.close()
+
+    // backpressure: let the encoder breathe so memory stays bounded
+    while (encoder.encodeQueueSize > 24) await sleep(4)
+
+    progress({ frame: i + 1, total, percent: Math.round(((i + 1) / total) * 100), phase: i + 1 === total ? 'encode' : 'render' })
+  }
+
+  await encoder.flush()
+  encoder.close()
+  if (encodeError) throw encodeError
+
+  progress({ frame: total, total, percent: 100, phase: 'finalize' })
+  muxer.finalize()
+
+  const buffer: ArrayBuffer = target.buffer
+  const blob = new Blob([buffer], { type: plan.mime })
+  return { blob, codec: plan.codec }
+}
+
+/* ------------------------------------------------------------------ */
+/* MediaRecorder fallback (wall-clock paced)                           */
+/* ------------------------------------------------------------------ */
+
+async function encodeWithMediaRecorder(args: {
+  canvas: HTMLCanvasElement
+  renderFrame: (t: number) => void
+  total: number
+  fps: number
+  plan: { mime: string }
+  progress: (p: RenderProgress) => void
+  signal?: AbortSignal
+}): Promise<{ blob: Blob; codec: string }> {
+  const { canvas, renderFrame, total, fps, plan, progress } = args
+
+  const mr = (window as any).MediaRecorder
+  if (typeof mr !== 'function') throw new Error('WebCodecs and MediaRecorder are both unavailable in this browser.')
+
+  const supported = mr.isTypeSupported?.(plan.mime) ? plan.mime : mr.isTypeSupported?.('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : ''
+  if (!supported) throw new Error('No supported video encoder found in this browser.')
+
+  const stream = canvas.captureStream(fps)
+  const chunks: BlobPart[] = []
+  const recorder = new mr(stream, { mimeType: supported, videoBitsPerSecond: 8_000_000 })
+
+  recorder.addEventListener('dataavailable', (e: any) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data)
+  })
+  const stopped = new Promise<void>((resolve) => {
+    recorder.onstop = () => resolve()
+  })
+  recorder.start(200)
+
+  const msPerFrame = 1000 / fps
+  try {
+    for (let i = 0; i < total; i++) {
+      if (args.signal?.aborted) throw new Error('aborted')
+      renderFrame(i / fps)
+      await sleep(msPerFrame) // wall-clock pacing required by MediaRecorder timestamps
+      progress({ frame: i + 1, total, percent: Math.round(((i + 1) / total) * 100), phase: 'render' })
+    }
+    recorder.stop()
+    await stopped
+  } finally {
+    stream.getTracks().forEach((t: any) => t.stop())
+  }
+
+  const type = supported.split(';')[0]
+  const blob = new Blob(chunks, { type })
+  if (blob.size === 0) throw new Error('MediaRecorder produced no data.')
+  return { blob, codec: supported }
+}
