@@ -134,6 +134,56 @@ function resolveObjectSrcs(scene, sceneDir) {
   return n
 }
 
+/**
+ * --inline: about:blank cannot fetch `./assets/...`, so preset models and the
+ * clips they reference (animationSequence / composeClip / clip) are baked into
+ * a data: URL map that characterEngine consults via window.__SBL_ASSET_URLS__.
+ * Files resolve from dist/ first, then public/. Returns { map, count }.
+ */
+function buildPresetAssetOverrides(scene) {
+  const map = {}
+  let count = 0
+  const add = (rel) => {
+    if (map[rel] !== undefined) return
+    const abs = [path.join(DIST, rel), path.join(ROOT, 'public', rel)].find((p) => fs.existsSync(p))
+    if (abs) {
+      map[rel] = toDataUrl(abs)
+      count++
+    }
+  }
+  const addClip = (preset, name) => {
+    if (typeof name !== 'string' || !name) return
+    const key = name.replace(/\.glb$/i, '')
+    add(`assets/${preset}/animations/${key}.glb`)
+    if (key !== key.toLowerCase()) add(`assets/${preset}/animations/${key.toLowerCase()}.glb`)
+  }
+  for (const o of Array.isArray(scene?.objects) ? scene.objects : []) {
+    if (!o || typeof o.preset !== 'string' || !o.preset) continue
+    add(`assets/${o.preset}/model.glb`)
+    if (typeof o.clip === 'string') addClip(o.preset, o.clip)
+    for (const e of Array.isArray(o.animationSequence) ? o.animationSequence : []) {
+      if (e && typeof e.clip === 'string') addClip(o.preset, e.clip)
+    }
+    if (o.composeClip && typeof o.composeClip === 'object') {
+      addClip(o.preset, o.composeClip.lower)
+      addClip(o.preset, o.composeClip.upper)
+    }
+  }
+  return { map, count }
+}
+
+/** Classic script (runs before the deferred module bundle) exposing the map. */
+function presetAssetScript(map) {
+  if (!map || Object.keys(map).length === 0) return ''
+  return `<script>window.__SBL_ASSET_URLS__=${JSON.stringify(map)}</script>`
+}
+
+/** Insert a snippet right after <head> so it executes before module scripts. */
+function injectIntoHead(html, snippet) {
+  if (!snippet) return html
+  return html.replace(/<head[^>]*>/, (m) => m + snippet)
+}
+
 /** Absolute on-disk paths (or URLs) for ffmpeg muxing — never data: URLs. */
 function audioTracksForMux(scene, sceneDir) {
   return (scene.audio ?? [])
@@ -376,11 +426,14 @@ async function muxAudio(videoPath, audioTracks, outPath) {
 
 // debug hook: SBL_DUMP_INLINE=1 writes the data:-URL page and exits (no browser needed)
 if (process.env.SBL_DUMP_INLINE) {
-  const html = await inlineBuild(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8'), pathToFileURL(DIST + path.sep).href)
+  let html = await inlineBuild(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8'), pathToFileURL(DIST + path.sep).href)
+  const presets = buildPresetAssetOverrides(scene)
+  html = injectIntoHead(html, presetAssetScript(presets.map))
   const out = path.join(os.tmpdir(), 'sbl-inline-test.html')
   fs.writeFileSync(out, html)
   const leftover = html.match(/(?:src|href)="(?!data:)[^"]*assets[^"]*"/g) ?? []
   console.log(`inline page: ${out} (${(html.length / 1024).toFixed(0)} KiB)`)
+  console.log(presets.count > 0 ? `✔ ${presets.count} preset asset(s) baked into window.__SBL_ASSET_URLS__` : '✔ no preset assets in scene')
   console.log(leftover.length ? `LEFTOVER asset refs: ${leftover.join(', ')}` : '✔ no leftover /assets/ refs — all data:')
   process.exit(leftover.length ? 1 : 0)
 }
@@ -428,7 +481,10 @@ try {
   })
 
   if (inline) {
-    const html = await inlineBuild(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8'), pathToFileURL(DIST + path.sep).href)
+    let html = await inlineBuild(fs.readFileSync(path.join(DIST, 'index.html'), 'utf8'), pathToFileURL(DIST + path.sep).href)
+    const presets = buildPresetAssetOverrides(scene)
+    html = injectIntoHead(html, presetAssetScript(presets.map))
+    if (presets.count > 0) console.log(`✔ ${presets.count} preset asset(s) → data: URLs (inline)`)
     await page.setContent(html, { waitUntil: 'load' })
   } else {
     await page.goto(base, { waitUntil: 'load' })

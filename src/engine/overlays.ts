@@ -150,15 +150,31 @@ function projectToPercent(world: THREE.Vector3, camera: THREE.Camera): [number, 
 function phraseAround(words: { text: string; start: number; end: number }[], activeIdx: number): { idx: number; gapBefore: boolean; gapAfter: boolean }[] {
   const GAP = 0.4
   const maxPhrase = 3
+  // bounds/shape guards: hand-written scenes and multi-frame --sheet renders can
+  // feed arbitrary word timestamps — never read .start/.end off a missing word
+  if (!Array.isArray(words) || !words[activeIdx]) {
+    return [{ idx: activeIdx, gapBefore: false, gapAfter: false }]
+  }
+  const time = (i: number): [number, number] | null => {
+    const w = words[i]
+    if (!w || typeof w.start !== 'number' || typeof w.end !== 'number' || !isFinite(w.start) || !isFinite(w.end)) return null
+    return [w.start, w.end]
+  }
   const out = [{ idx: activeIdx, gapBefore: false, gapAfter: false }]
   // extend forward
   for (let j = activeIdx + 1; j < words.length && out.length < maxPhrase; j++) {
-    if (words[j].start - words[j - 1].end > GAP) break
+    const cur = time(j)
+    const prev = time(j - 1)
+    if (!cur || !prev) break
+    if (cur[0] - prev[1] > GAP) break
     out.push({ idx: j, gapBefore: false, gapAfter: false })
   }
   // extend backward
-  for (let j = activeIdx - 1; j >= 0 && out.length < maxPhrase; j++) {
-    if (words[j + 1].start - words[j].end > GAP) break
+  for (let j = activeIdx - 1; j >= 0 && out.length < maxPhrase; j--) {
+    const cur = time(j + 1)
+    const prev = time(j)
+    if (!cur || !prev) break
+    if (cur[0] - prev[1] > GAP) break
     out.unshift({ idx: j, gapBefore: false, gapAfter: false })
   }
   return out
@@ -173,15 +189,21 @@ function drawCaptions(
   s: number,
 ) {
   const captions = doc.captions
-  if (!captions?.words?.length) return
-  const activeIdx = captions.words.findIndex((w) => t >= w.start && t < w.end)
+  if (!Array.isArray(captions?.words) || captions.words.length === 0) return
+  // only consider well-formed words (arbitrary sheet timestamps must never throw)
+  const valid = (w: { start?: unknown; end?: unknown }): w is { text: string; start: number; end: number } =>
+    !!w && typeof w.start === 'number' && typeof w.end === 'number' && isFinite(w.start) && isFinite(w.end)
+  const activeIdx = captions.words.findIndex((w) => valid(w) && t >= w.start && t < w.end)
   if (activeIdx < 0) return
 
   const style = captions.style ?? {}
   const y = ((style.yPercent ?? 78) / 100) * H
   const highlight = style.highlightColor ?? '#ffd54a'
   const maxPx = Math.round((style.fontSize ?? 64) * s)
-  const phrase = phraseAround(captions.words, activeIdx)
+  const phrase = phraseAround(captions.words, activeIdx).filter(
+    (p) => valid(captions.words[p.idx]) && typeof captions.words[p.idx].text === 'string',
+  )
+  if (phrase.length === 0) return
 
   // measure the whole phrase at candidate size, shrink to fit 88% width
   const words = phrase.map((p) => captions.words[p.idx])
@@ -226,12 +248,14 @@ function drawCaptions(
       ctx.fillStyle = highlight
       ctx.fillText(w.text, -widths[i] / 2, 0)
     } else {
+      // textAlign is 'left' — draw at the slot's left edge `x` (NOT the center
+      // `cx`), otherwise every non-active word shifts right by half its width
       ctx.font = `800 ${px}px ${FONT_STACK}`
       ctx.lineWidth = Math.max(2, px * 0.09)
       ctx.strokeStyle = 'rgba(0,0,0,0.85)'
-      ctx.strokeText(w.text, cx, y)
+      ctx.strokeText(w.text, x, y)
       ctx.fillStyle = 'rgba(255,255,255,0.95)'
-      ctx.fillText(w.text, cx, y)
+      ctx.fillText(w.text, x, y)
     }
     ctx.restore()
     x += widths[i] + space

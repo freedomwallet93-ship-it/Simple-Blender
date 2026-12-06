@@ -12,8 +12,16 @@ import { ImportedAnimationRetargeter } from '../lib/processes/animations-listing
 import { ComposerClipBuilder } from '../composer/ComposerClipBuilder'
 import type { ObjectConfig } from '../schema/sceneSchema'
 
-/** BASE_URL-aware asset URL (works under './' base for file:// and subpaths). */
+/**
+ * Resolve an app-relative asset path (`assets/human/model.glb`).
+ * BASE_URL-aware for normal loads; headless `--inline` renders (about:blank
+ * cannot fetch relative URLs) inject `window.__SBL_ASSET_URLS__` — a map of
+ * these paths to data: URLs — via scripts/headless-render.mjs.
+ */
 function assetUrl(path: string): string {
+  const overrides = (globalThis as { __SBL_ASSET_URLS__?: Record<string, string> }).__SBL_ASSET_URLS__
+  const hit = overrides?.[path]
+  if (hit) return hit
   const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/'
   return base.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '')
 }

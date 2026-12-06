@@ -892,6 +892,103 @@ t('rejects bad sequence speed', () => {
   assert.ok(r.errors.some((e) => /speed/.test(e.message)), JSON.stringify(r.errors))
 })
 
+/* ---------------- karaoke captions: alignment + bounds guards ---------------- */
+
+console.log('\ncaptions:')
+
+function mockCtx(calls) {
+  const store = {}
+  return new Proxy(store, {
+    get(t, k) {
+      if (k === 'measureText') return (txt) => ({ width: String(txt).length * 8 })
+      if (k === 'fillText' || k === 'strokeText') {
+        return (txt, x, y) => { calls.push({ fn: k, txt: String(txt), x, y }) }
+      }
+      if (k === 'translate') return (x, y) => { calls.push({ fn: 'translate', x, y }) }
+      if (k in t) return t[k]
+      return () => {}
+    },
+    set(t, k, v) { t[k] = v; return true },
+  })
+}
+
+function captionDoc(words) {
+  const doc = schema.createDefaultScene()
+  doc.settings.duration = 10
+  doc.captions = { words, style: { fontSize: 40, yPercent: 80 } }
+  return doc
+}
+
+const camera = new THREE.PerspectiveCamera()
+
+t('captions draw without throwing on words missing start/end', () => {
+  const calls = []
+  const doc = captionDoc([
+    { text: 'hello', start: 0, end: 1 },
+    { text: 'broken' }, // no start/end — hand-written scene.json
+    { text: 'world', start: 2, end: 3 },
+  ])
+  const ctx = mockCtx(calls)
+  overlays.drawHud(ctx, doc, 0.5, camera, 640, 360, new Map())
+  overlays.drawHud(ctx, doc, 2.5, camera, 640, 360, new Map())
+  overlays.drawHud(ctx, doc, 9.9, camera, 640, 360, new Map())
+  assert.ok(true)
+})
+
+t('captions draw without throwing on NaN timestamps', () => {
+  const calls = []
+  const doc = captionDoc([
+    { text: 'ok', start: 0, end: 1 },
+    { text: 'nan', start: NaN, end: NaN },
+    { text: 'fine', start: 1.5, end: 2.5 },
+  ])
+  overlays.drawHud(mockCtx(calls), doc, 0.5, camera, 640, 360, new Map())
+  overlays.drawHud(mockCtx(calls), doc, 2.0, camera, 640, 360, new Map())
+  assert.ok(true)
+})
+
+t('captions draw without throwing on sparse word arrays', () => {
+  const words = [{ text: 'one', start: 0, end: 1 }]
+  words[2] = { text: 'three', start: 2, end: 3 } // hole at index 1
+  overlays.drawHud(mockCtx([]), captionDoc(words), 0.5, camera, 640, 360, new Map())
+  overlays.drawHud(mockCtx([]), captionDoc(words), 2.5, camera, 640, 360, new Map())
+  assert.ok(true)
+})
+
+t('captions: non-active words sit on evenly spaced slots (alignment regression)', () => {
+  const calls = []
+  const words = [
+    { text: 'aaaa', start: 0, end: 2 }, // 32px wide (measureText = len*8)
+    { text: 'bb', start: 2, end: 4 },   // active at t=2.5
+    { text: 'cc', start: 4, end: 6 },
+  ]
+  overlays.drawHud(mockCtx(calls), captionDoc(words), 2.5, camera, 640, 360, new Map())
+
+  // the active word also strokes, but in translated local coords (y = 0);
+  // non-active words stroke at the caption baseline (y = 80% of height)
+  const captionY = 0.8 * 360
+  const strokes = calls.filter((c) => c.fn === 'strokeText' && c.y === captionY)
+  const translates = calls.filter((c) => c.fn === 'translate')
+  assert.equal(strokes.length, 2, `expected 2 non-active strokes, got ${strokes.length}`)
+  assert.equal(translates.length, 1, 'active word uses one translate')
+
+  // absolute left edges of non-active words (word0 first, then word2)
+  const left0 = strokes[0].x
+  const left2 = strokes[1].x
+  const w0 = strokes[0].txt.length * 8
+  const w1 = words[1].text.length * 8
+  // left2 = left0 + w0 + space + w1 + space → two gaps
+  const space = (left2 - left0 - w0 - w1) / 2
+  // active word center = translate x; must equal left0 + w0 + space + w1/2
+  const expectedCx1 = left0 + w0 + space + w1 / 2
+  assert.ok(
+    Math.abs(translates[0].x - expectedCx1) < 0.5,
+    `active center ${translates[0].x} != expected ${expectedCx1} (uneven slots)`,
+  )
+  // space must be positive and uniform
+  assert.ok(space > 0, `space=${space}`)
+})
+
 /* ---------------- templates (real files) ---------------- */
 
 console.log('\ntemplates:')
