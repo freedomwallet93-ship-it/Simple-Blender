@@ -1,0 +1,126 @@
+{
+  "preset": "human",
+  "model": "model.glb",
+  "skeleton": "human",
+  "clips": [
+    {
+      "name": "cheer-one-arms",
+      "file": "animations/cheer-one-arms.glb",
+      "clips": [
+        "Cheer_One_arm"
+      ]
+    },
+    {
+      "name": "clapping",
+      "file": "animations/clapping.glb",
+      "clips": [
+        "Clapping"
+      ]
+    },
+    {
+      "name": "dance-charleston",
+      "file": "animations/dance-charleston.glb",
+      "clips": [
+        "Dance Charleston"
+      ]
+    },
+    {
+      "name": "greeting",
+      "file": "animations/greeting.glb",
+      "clips": [
+        "Greeting"
+      ]
+    },
+    {
+      "name": "head-nod",
+      "file": "animations/head-nod.glb",
+      "clips": [
+        "Head Nod"
+      ]
+    },
+    {
+      "name": "help-one-arm",
+      "file": "animations/help-one-arm.glb",
+      "clips": [
+        "Help_One_Arm"
+      ]
+    },
+    {
+      "name": "idle-a",
+      "file": "animations/idle-a.glb",
+      "clips": [
+        "Idle_A"
+      ]
+    },
+    {
+      "name": "idle-foldarms",
+      "file": "animations/idle-foldarms.glb",
+      "clips": [
+        "Idle_FoldArms"
+      ]
+    },
+    {
+      "name": "idle-listening",
+      "file": "animations/idle-listening.glb",
+      "clips": [
+        "Idle Listening"
+      ]
+    },
+    {
+      "name": "idle-subtle",
+      "file": "animations/idle-subtle.glb",
+      "clips": [
+        "Idle_Subtle"
+      ]
+    },
+    {
+      "name": "idle-talking",
+      "file": "animations/idle-talking.glb",
+      "clips": [
+        "Idle_Talking"
+      ]
+    },
+    {
+      "name": "run-anime",
+      "file": "animations/run-anime.glb",
+      "clips": [
+        "Run_Anime"
+      ]
+    },
+    {
+      "name": "turn-left-90",
+      "file": "animations/turn-left-90.glb",
+      "clips": [
+        "Turn_Left_90"
+      ]
+    },
+    {
+      "name": "turn-right-90",
+      "file": "animations/turn-right-90.glb",
+      "clips": [
+        "Turn_Right_90"
+      ]
+    },
+    {
+      "name": "walk-female",
+      "file": "animations/walk-female.glb",
+      "clips": [
+        "Walk_Female"
+      ]
+    },
+    {
+      "name": "walk",
+      "file": "animations/walk.glb",
+      "clips": [
+        "Walk"
+      ]
+    },
+    {
+      "name": "yes",
+      "file": "animations/yes.glb",
+      "clips": [
+        "Yes"
+      ]
+    }
+  ]
+}

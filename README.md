@@ -20,6 +20,10 @@ Runs entirely in the browser on Vite + React + TypeScript + Three.js (`@react-th
 | **Outliner & Properties** | Scene hierarchy with visibility/duplicate/delete; exact numeric transforms, PBR material controls, per-channel keyframe toggles |
 | **Video rendering** | Deterministic frame-by-frame loop (`t = frame / fps` — no dropped frames on slow PCs) → WebCodecs + `mp4-muxer`/`webm-muxer`, MediaRecorder fallback |
 | **Headless CLI** | `node scripts/headless-render.mjs scene.json -o out.mp4` — renders any scene from the command line / CI without opening a window |
+| **Characters** | Bundled `preset: "human"` rig + 17 CC0 motion clips; deterministic `animationSequence` (multi-clip timeline), `composeClip` (walk legs + talking upper body), `retargetFrom` (Mesh2Motion bone-automap) |
+| **Lighting & post-FX** | ACES tone mapping, PMREM environment IBL, optional bloom — all declarative in `settings` |
+| **Stencil caps** | Clipping planes render solid `capColor` cross-sections (true CSG look, no z-fighting) |
+| **Model tools** | `npm run inspect` (fast GLB audit) and `npm run autorig` (bind a skeleton + compute skin weights, pure Node) |
 | **Undo/Redo** | `Ctrl+Z` / `Ctrl+Shift+Z` history on every mutation |
 
 ---
@@ -31,7 +35,9 @@ npm install          # install dependencies
 npm run dev          # http://localhost:5173  (hot reload)
 npm run build        # typecheck + production build → dist/
 npm run preview      # serve dist/ on http://localhost:4173
-npm test             # unit tests (schema validation + keyframe sampling)
+npm test             # unit tests (schema, sampling, sequences, compose, retarget)
+npm run inspect -- model.glb    # audit a GLB (size/bones/clips/warnings)
+npm run autorig -- model.glb    # bind the human skeleton + compute skin weights
 ```
 
 No global toolchain needed beyond Node 18+. The app itself requires **zero installation for end users** — it is a static site.
@@ -167,8 +173,15 @@ Everything is one JSON document. Validate it with `StudioAPI.validateScene(doc)`
     "background": "#101014",    // CSS color
     "lighting": "studio",       // studio | sunset | cyberpunk | flat
     "shadow": true,
-    "fog": { "color": "#101014", "near": 20, "far": 90 }   // optional
+    "fog": { "color": "#101014", "near": 20, "far": 90 },  // optional
+    "toneMapping": "aces",      // aces | none (default aces)
+    "toneMappingExposure": 1.08,
+    "environment": true,        // PMREM room-image image-based lighting
+    "bloom": { "strength": 0.6, "radius": 0.8, "threshold": 0.85 }  // optional
   },
+  "cameraShakes": [              // optional camera shake bursts
+    { "time": 3.2, "duration": 0.6, "intensity": 0.05 }
+  ],
   "lights": [ /* optional explicit rig — see below */ ],
   "camera": { /* required — see below */ },
   "cameraCuts": [ /* optional hard cuts */ ],
@@ -193,7 +206,19 @@ Everything is one JSON document. Validate it with `StudioAPI.validateScene(doc)`
   "receiveShadow": true,
   "geometry": { /* type-specific, all optional */ },
   "material": { /* PBR + toon/outline/ghost/clipping */ },
-  "src": "https://…/model.glb", // required when type = "gltf"
+  "src": "https://…/model.glb", // type = "gltf": src OR preset
+  "preset": "human",            // bundled character (public/assets/human/)
+  "clip": "walk",               // embedded clip index or preset clip name
+  "clipSpeed": 1,
+  "retargetFrom": true,         // retarget clips onto this rig (Mesh2Motion automap)
+  "animationSequence": [        // deterministic multi-clip timeline (absolute s)
+    { "clip": "idle-a", "start": 0, "end": 2 },
+    { "clip": "walk",   "start": 2, "end": 5, "speed": 1.5, "fadeIn": 0.3, "loop": true }
+  ],
+  "composeClip": { "lower": "walk", "upper": "idle-talking", "splitBone": "spine" },
+  "nodeAnimations": {           // per-node motion inside the .glb
+    "Head": { "position": { "keyframes": [ { "time": 0, "value": [0,0,0] } ] }, "loop": true }
+  },
   "drivers": [ /* procedural motion rules — see AI Agent Quickstart */ ],
   "constraints": [ /* lookAt / pivot — see AI Agent Quickstart */ ],
   "animation": { /* keyframe tracks */ }
@@ -425,6 +450,39 @@ await browser.close()
 
 ---
 
+## 🎭 Characters (Mesh2Motion)
+
+`preset: "human"` loads the bundled CC0 human (`public/assets/human/model.glb`, 66-bone rig) plus 17 motion clips (idle, talk, walk, run, nod, greet, clap, cheer, turns, dance…). Clips can play three ways:
+
+```jsonc
+// 1) single clip
+{ "id": "hero", "type": "gltf", "preset": "human", "clip": "walk" },
+
+// 2) deterministic sequence on the master timeline (pure function of t —
+//    renders, sheets and scrubbing always agree)
+{ "id": "hero", "type": "gltf", "preset": "human",
+  "animationSequence": [
+    { "clip": "idle-a",       "start": 0, "end": 2 },
+    { "clip": "greeting",     "start": 2, "end": 4, "fadeIn": 0.25 },
+    { "clip": "walk",         "start": 4, "end": 8, "speed": 1.5 }
+  ] },
+
+// 3) composed clip — legs from one clip, upper body from another
+{ "id": "hero", "type": "gltf", "preset": "human",
+  "composeClip": { "lower": "walk", "upper": "idle-talking" } }
+```
+
+`retargetFrom: true` maps any humanoid rig's clips onto the target skeleton via Mesh2Motion's bone-automap (Mixamo / Rigify / canonical-name recognition) and swing-twist retargeting — all in-engine, no server.
+
+Bones, weights and clips can also be prepared offline:
+
+```bash
+npm run inspect -- model.glb            # size, bones, clips, material warnings (--json for agents)
+npm run autorig -- mesh.glb -o rigged.glb [--skeleton donor.glb] [--smooth]
+```
+
+---
+
 ## 🎬 Headless rendering from the CLI
 
 `scripts/headless-render.mjs` serves the built app, opens headless Chromium (software WebGL — works on CI runners), loads your `scene.json` and renders it to a video file. Node 18+ compatible (Playwright pinned to 1.61.x); browser resolution: `--chromium <path>` → `PLAYWRIGHT_CHROMIUM_PATH` → Playwright's chromium → `CHROME_BIN`/system Chrome.
@@ -513,11 +571,22 @@ Timeline tips: click a ◇ diamond to key that channel at the current frame; cli
 ## 🧪 Testing
 
 ```bash
-npm test        # schema validation + keyframe interpolation unit tests
+npm test        # 65 unit tests: schema, sampling, followPath, cameraShakes,
+                # nodeAnimations, animationSequence, composeClip, bone-automap, anchor
 npm run build   # tsc --noEmit + vite production build (must stay clean)
 ```
 
 Templates are regenerated with `npm run gen:templates` (keeps the orbit math exact).
+
+**CI video verification** (needs a browser + ffprobe — not available in every sandbox):
+
+```bash
+npx playwright install --with-deps chromium
+node scripts/headless-render.mjs public/templates/explainer-demo.json sheet.png --sheet-count 4
+node scripts/headless-render.mjs public/templates/explainer-demo.json out.mp4
+ffprobe -v error -show_entries stream=codec_name,pix_fmt -show_entries format=duration out.mp4
+# expect: h264, yuv420p, duration == settings.duration, frames == round(duration × fps)
+```
 
 ---
 
@@ -540,3 +609,5 @@ Templates are regenerated with `npm run gen:templates` (keeps the orbit math exa
 ## 📄 License
 
 MIT — use it for anything, including shipping AI-generated animations.
+
+Bundled character assets and the retargeting/composition solvers are ported from [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app) — code under **MIT**, `public/assets/human/` model & motion clips under **CC0** (see `LICENSE-MIT.MD` / `LICENSE-CC0.MD` upstream).

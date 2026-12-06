@@ -131,7 +131,19 @@ export type BounceDriver = { type: 'bounce'; amp: number; freq: number; axis?: '
  * - `orbit`     → sets position ABSOLUTELY around center (overrides position keys)
  * - `bounce`    → adds amp * |sin(π·(freq·t + phase))| hops to position[axis]
  */
-export type Driver = SpinDriver | OscillateDriver | OrbitDriver | BounceDriver
+export type FollowPathDriver = {
+  type: 'followPath'
+  /** Catmull-Rom control points (>= 2). Pure-TS interpolation, no three.js. */
+  points: Vec3[]
+  /** Seconds for one full traversal. */
+  duration: number
+  /** Wrap time after reaching the end. Default true. */
+  loop?: boolean
+  /** Align +Z to the path tangent (vehicles, blood cells, camera rails). */
+  orient?: boolean
+}
+
+export type Driver = SpinDriver | OscillateDriver | OrbitDriver | BounceDriver | FollowPathDriver
 
 /* ------------------------------------------------------------------ */
 /* Constraints                                                         */
@@ -231,6 +243,8 @@ export interface ClippingPlaneConfig {
   normal: Vec3 // plane normal (world space by default)
   constant: number // signed distance offset
   space?: 'world' | 'local' // 'local' follows the object's transform (default 'world')
+  /** Solid cross-section cap color (stencil). Omitted = hollow cut. */
+  capColor?: string
 }
 
 /**
@@ -259,6 +273,34 @@ export interface MaterialConfig {
 }
 
 /** A scene object. */
+/** One entry of an object's `animationSequence`. */
+export interface SequenceEntryConfig {
+  /** Clip name (embedded, or a preset clip file such as "walk"). */
+  clip: string
+  /** Segment start on the master timeline, seconds. */
+  start: number
+  /** Segment end on the master timeline, seconds (must be > start). */
+  end: number
+  /** Playback speed multiplier (> 0, default 1). */
+  speed?: number
+  /** Fade-in ramp length in seconds at the segment start (default 0). */
+  fadeIn?: number
+  /** Loop the clip inside the segment (default true; false clamps at clip end). */
+  loop?: boolean
+}
+
+/** Composition of two clips: lower-body tracks from one, upper-body from the other. */
+export interface ComposeClipConfig {
+  /** Clip providing pelvis/legs (e.g. "walk"). */
+  lower: string
+  /** Clip providing arms/spine/head (e.g. "idle-talking"). */
+  upper: string
+  /** Bone that starts the upper body (default "spine"). */
+  splitBone?: string
+  /** Name for the composed clip (default "__composed__"). */
+  name?: string
+}
+
 export interface ObjectConfig {
   /** Unique string id (required). Used by StudioAPI and keyframe tracks. */
   id: string
@@ -288,10 +330,22 @@ export interface ObjectConfig {
   targetHeight?: number
   /** Drop the model so its lowest point sits exactly on y = 0. Default false. */
   autoGround?: boolean
+  /** Euler XYZ applied before fit/grounding — for Z-up model packs. */
+  preRotation?: Vec3
   /** Embedded animation clip to play: clip name (string) or index (number). Default: first clip. */
   clip?: string | number
   /** Playback speed multiplier for `clip`. Default 1. */
   clipSpeed?: number
+  /** Per-node keyframe animation INSIDE a loaded .glb (spin wheels, open visors…). */
+  nodeAnimations?: Record<string, { position?: Track; rotation?: Track; scale?: Track; loop?: boolean }>
+  /** Bundled character preset (e.g. "human") — loads public/assets/<preset>/model.glb. */
+  preset?: string
+  /** Retarget animation clips onto this model's skeleton (Mesh2Motion automap). */
+  retargetFrom?: boolean
+  /** Deterministic clip sequence on the master timeline (absolute seconds). */
+  animationSequence?: SequenceEntryConfig[]
+  /** Compose one clip from a lower-body and an upper-body clip (Mesh2Motion composer). */
+  composeClip?: ComposeClipConfig
   /** Optional keyframe animation. */
   animation?: ObjectAnimation
   /** Procedural motion rules evaluated at t (deterministic, no keyframe bloat). */
@@ -339,6 +393,14 @@ export interface SceneSettings {
   shadow?: boolean
   /** Optional linear fog. */
   fog?: { color: string; near: number; far: number }
+  /** Tone mapping. Default 'aces' (filmic, exposure below). */
+  toneMapping?: 'aces' | 'none'
+  /** ACES exposure. Default 1.08. */
+  toneMappingExposure?: number
+  /** Offline procedural studio IBL (RoomEnvironment). Default true. */
+  environment?: boolean
+  /** Optional bloom post-FX (glowing arcs, energy). Omitted = off. */
+  bloom?: { strength?: number; radius?: number; threshold?: number }
 }
 
 /* ------------------------------------------------------------------ */
@@ -382,6 +444,8 @@ export interface OverlayBase {
   start?: number
   /** Hide after this time (seconds). Default: scene duration. */
   end?: number
+  /** Position as [xPercent, yPercent] — README alias; overrides xPercent/yPercent fields. */
+  anchor?: [number, number]
 }
 
 /** Top/upper-third pill label. */
@@ -452,6 +516,15 @@ export interface AudioTrack {
 /* ------------------------------------------------------------------ */
 
 /** The root scene document. */
+export interface CameraShake {
+  /** When the shake starts (seconds). */
+  time: number
+  /** How long it lasts (seconds). */
+  duration: number
+  /** Max offset in world units. Default 0.02. */
+  intensity?: number
+}
+
 export interface SceneJSON {
   version: number
   name?: string
@@ -459,6 +532,8 @@ export interface SceneJSON {
   lights?: LightConfig[]
   camera: CameraConfig
   cameraCuts?: CameraCut[]
+  /** Deterministic screen-shake bursts (port of Mesh2Motion CameraShake). */
+  cameraShakes?: CameraShake[]
   overlays?: Overlay[]
   captions?: Captions
   audio?: AudioTrack[]
@@ -543,6 +618,26 @@ export function validateScene(input: unknown): ValidationResult {
       if (s.lighting !== undefined && !PRESETS.includes(s.lighting as LightingPreset)) {
         err('settings.lighting', `lighting must be one of: ${PRESETS.join(', ')}.`)
       }
+      if (s.toneMapping !== undefined && !['aces', 'none'].includes(s.toneMapping as string)) {
+        err('settings.toneMapping', 'toneMapping must be aces | none.')
+      }
+      if (s.toneMappingExposure !== undefined && (!isNum(s.toneMappingExposure) || s.toneMappingExposure <= 0)) {
+        err('settings.toneMappingExposure', 'toneMappingExposure must be a positive number.')
+      }
+      if (s.environment !== undefined && typeof s.environment !== 'boolean') {
+        err('settings.environment', 'environment must be a boolean.')
+      }
+      if (s.bloom !== undefined) {
+        if (!isObj(s.bloom)) err('settings.bloom', 'bloom must be { strength?, radius?, threshold? }.')
+        else {
+          for (const k of ['strength', 'radius', 'threshold'] as const) {
+            const v = (s.bloom as Record<string, unknown>)[k]
+            if (v !== undefined && (!isNum(v) || (k !== 'threshold' && (v as number) < 0))) {
+              err(`settings.bloom.${k}`, `${k} must be a number${k === 'threshold' ? '' : ' >= 0'}.`)
+            }
+          }
+        }
+      }
       if (s.fog !== undefined) {
         if (!isObj(s.fog)) err('settings.fog', 'fog must be an object {color, near, far}.')
         else {
@@ -624,6 +719,9 @@ export function validateScene(input: unknown): ValidationResult {
         if (!isStr(o.type) || !types.includes(o.type)) return err(`${p}.type`, `type must be one of: ${types.join(', ')}.`)
         if (o.start !== undefined && !isNum(o.start)) err(`${p}.start`, 'start must be a number (seconds).')
         if (o.end !== undefined && !isNum(o.end)) err(`${p}.end`, 'end must be a number (seconds).')
+        if (o.anchor !== undefined && !(Array.isArray(o.anchor) && o.anchor.length === 2 && o.anchor.every(isNum))) {
+          err(`${p}.anchor`, 'anchor must be [xPercent, yPercent].')
+        }
         if (o.type === 'calloutPill' && !isStr(o.text)) err(`${p}.text`, 'text is required for calloutPill.')
         if (o.type === 'stepBanner') {
           if (!isNum(o.step)) err(`${p}.step`, 'step must be a number.')
@@ -643,6 +741,19 @@ export function validateScene(input: unknown): ValidationResult {
         }
       })
     }
+  }
+
+  /* camera shakes */
+  if (input.cameraShakes !== undefined) {
+    if (!Array.isArray(input.cameraShakes)) err('cameraShakes', 'cameraShakes must be an array.')
+    else
+      input.cameraShakes.forEach((sh, i) => {
+        const p = `cameraShakes[${i}]`
+        if (!isObj(sh)) return err(p, 'cameraShake must be { time, duration, intensity? }.')
+        if (!isNum(sh.time) || sh.time < 0) err(`${p}.time`, 'time must be >= 0 (seconds).')
+        if (!isNum(sh.duration) || sh.duration <= 0) err(`${p}.duration`, 'duration must be > 0 (seconds).')
+        if (sh.intensity !== undefined && (!isNum(sh.intensity) || sh.intensity < 0)) err(`${p}.intensity`, 'intensity must be >= 0.')
+      })
   }
 
   /* captions */
@@ -693,8 +804,8 @@ export function validateScene(input: unknown): ValidationResult {
       if (o.position !== undefined && !isVec3(o.position)) err(`${p}.position`, 'position must be [x, y, z].')
       if (o.rotation !== undefined && !isVec3(o.rotation)) err(`${p}.rotation`, 'rotation must be [x, y, z] radians.')
       if (o.scale !== undefined && !isVec3(o.scale)) err(`${p}.scale`, 'scale must be [x, y, z].')
-      if (o.type === 'gltf' && (typeof o.src !== 'string' || !o.src)) {
-        err(`${p}.src`, 'gltf objects require "src" (URL of a .glb/.gltf file).')
+      if (o.type === 'gltf' && (typeof o.src !== 'string' || !o.src) && (typeof o.preset !== 'string' || !o.preset)) {
+        err(`${p}.src`, 'gltf objects require "src" (URL of a .glb/.gltf file) or a "preset".')
       }
       if (o.type === 'extrude') {
         const g = isObj(o.geometry) ? o.geometry : undefined
@@ -743,7 +854,9 @@ export function validateScene(input: unknown): ValidationResult {
           if (m.clippingPlane !== undefined) {
             const cp = m.clippingPlane
             if (!isObj(cp) || !isVec3(cp.normal) || !isNum(cp.constant)) {
-              err(`${p}.material.clippingPlane`, 'clippingPlane must be { normal: [x,y,z], constant: number, space? }.')
+              err(`${p}.material.clippingPlane`, 'clippingPlane must be { normal: [x,y,z], constant: number, space?, capColor? }.')
+            } else if (cp.capColor !== undefined && !isStr(cp.capColor)) {
+              err(`${p}.material.clippingPlane.capColor`, 'capColor must be a CSS color string.')
             } else if (cp.space !== undefined && !['world', 'local'].includes(cp.space as string)) {
               err(`${p}.material.clippingPlane.space`, 'space must be world | local.')
             }
@@ -751,6 +864,73 @@ export function validateScene(input: unknown): ValidationResult {
         }
       }
       if (o.animation !== undefined) validateAnim(o.animation, `${p}.animation`, ['position', 'rotation', 'scale', 'opacity', 'progress', 'ghost', 'clip'], err)
+      if (o.preset !== undefined && (typeof o.preset !== 'string' || o.preset.trim() === '')) {
+        err(`${p}.preset`, 'preset must be a non-empty string.')
+      }
+      if (o.retargetFrom !== undefined && typeof o.retargetFrom !== 'boolean') {
+        err(`${p}.retargetFrom`, 'retargetFrom must be a boolean.')
+      }
+      if (o.animationSequence !== undefined) {
+        if (!Array.isArray(o.animationSequence)) {
+          err(`${p}.animationSequence`, 'animationSequence must be an array.')
+        } else {
+          o.animationSequence.forEach((entry: any, j: number) => {
+            const sp = `${p}.animationSequence[${j}]`
+            if (typeof entry?.clip !== 'string' || entry.clip.trim() === '') {
+              err(`${sp}.clip`, 'clip must be a non-empty string.')
+            }
+            for (const k of ['start', 'end'] as const) {
+              if (typeof entry?.[k] !== 'number' || !isFinite(entry[k])) {
+                err(`${sp}.${k}`, `${k} must be a finite number.`)
+              }
+            }
+            if (typeof entry?.start === 'number' && typeof entry?.end === 'number' && entry.end <= entry.start) {
+              err(`${sp}.end`, 'end must be greater than start.')
+            }
+            if (entry?.speed !== undefined && (typeof entry.speed !== 'number' || !(entry.speed > 0))) {
+              err(`${sp}.speed`, 'speed must be a number > 0.')
+            }
+            if (entry?.fadeIn !== undefined && (typeof entry.fadeIn !== 'number' || entry.fadeIn < 0)) {
+              err(`${sp}.fadeIn`, 'fadeIn must be a number >= 0.')
+            }
+            if (entry?.loop !== undefined && typeof entry.loop !== 'boolean') {
+              err(`${sp}.loop`, 'loop must be a boolean.')
+            }
+          })
+        }
+      }
+      if (o.composeClip !== undefined) {
+        const cc = o.composeClip as any
+        if (typeof cc?.lower !== 'string' || cc.lower.trim() === '' || typeof cc?.upper !== 'string' || cc.upper.trim() === '') {
+          err(`${p}.composeClip`, 'composeClip needs non-empty "lower" and "upper" clip names.')
+        }
+        if (cc?.splitBone !== undefined && (typeof cc.splitBone !== 'string' || cc.splitBone.trim() === '')) {
+          err(`${p}.composeClip.splitBone`, 'splitBone must be a non-empty string.')
+        }
+      }
+
+      if (o.nodeAnimations !== undefined) {
+        if (!isObj(o.nodeAnimations)) err(`${p}.nodeAnimations`, 'nodeAnimations must be an object keyed by child node name.')
+        else {
+          for (const [nodeName, tracks] of Object.entries(o.nodeAnimations as Record<string, unknown>)) {
+            const np = `${p}.nodeAnimations.${nodeName}`
+            if (!isObj(tracks)) {
+              err(np, 'must be { position?, rotation?, scale?, loop? }.')
+              continue
+            }
+            if (tracks.loop !== undefined && typeof tracks.loop !== 'boolean') err(`${np}.loop`, 'loop must be a boolean.')
+            for (const ch of ['position', 'rotation', 'scale'] as const) {
+              const v = (tracks as Record<string, unknown>)[ch]
+              if (v === undefined) continue
+              if (Array.isArray(v)) validateKeyframes(v, `${np}.${ch}`, true, err)
+              else if (isObj(v)) {
+                if (v.loop !== undefined && typeof v.loop !== 'boolean') err(`${np}.${ch}.loop`, 'loop must be a boolean.')
+                validateKeyframes(v.keyframes, `${np}.${ch}.keyframes`, true, err)
+              } else err(`${np}.${ch}`, 'track must be an array or { keyframes, loop }.')
+            }
+          }
+        }
+      }
       if (o.drivers !== undefined) validateDrivers(o.drivers, `${p}.drivers`, err)
       if (o.constraints !== undefined) validateConstraints(o.constraints, `${p}.constraints`, err)
       if (o.clipSpeed !== undefined && (!isNum(o.clipSpeed) || o.clipSpeed <= 0)) err(`${p}.clipSpeed`, 'clipSpeed must be > 0.')
@@ -856,8 +1036,16 @@ function validateDrivers(drivers: unknown, path: string, err: (p: string, m: str
         if (d.axis !== undefined && !['x', 'y', 'z'].includes(d.axis as string)) err(`${p}.axis`, 'axis must be x | y | z.')
         if (d.phase !== undefined && !isNum(d.phase)) err(`${p}.phase`, 'phase must be radians.')
         break
+      case 'followPath':
+        if (!Array.isArray(d.points) || d.points.length < 2 || !d.points.every(isVec3)) {
+          err(`${p}.points`, 'points must be an array of >= 2 [x, y, z] positions.')
+        }
+        if (!isNum(d.duration) || d.duration <= 0) err(`${p}.duration`, 'duration must be > 0 (seconds).')
+        if (d.loop !== undefined && typeof d.loop !== 'boolean') err(`${p}.loop`, 'loop must be a boolean.')
+        if (d.orient !== undefined && typeof d.orient !== 'boolean') err(`${p}.orient`, 'orient must be a boolean.')
+        break
       default:
-        err(`${p}.type`, 'type must be spin | oscillate | orbit | bounce.')
+        err(`${p}.type`, 'type must be spin | oscillate | orbit | bounce | followPath.')
     }
   })
 }

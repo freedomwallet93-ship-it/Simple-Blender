@@ -18,23 +18,39 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import esbuild from 'esbuild'
+import * as THREE from 'three'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'sbl-test-'))
 
 await esbuild.build({
   // named entryPoints → flat output (array form nests under the common base dir)
-  entryPoints: { animation: 'src/engine/animation.ts', sceneSchema: 'src/schema/sceneSchema.ts' },
+  entryPoints: {
+    animation: 'src/engine/animation.ts',
+    sceneSchema: 'src/schema/sceneSchema.ts',
+    buildSceneGraph: 'src/engine/buildSceneGraph.ts',
+    overlays: 'src/engine/overlays.ts',
+    characterEngine: 'src/engine/characterEngine.ts',
+    composer: 'src/composer/ComposerClipBuilder.ts',
+    automap: 'src/retarget/bone-automap/BoneAutoMapper.ts',
+  },
   bundle: true,
   format: 'esm',
   platform: 'node',
   outdir: OUT,
   outExtension: { '.js': '.mjs' }, // Node 18+: force ESM regardless of package type
+  // import.meta.env only exists under Vite — stub BASE_URL for Node
+  define: { 'import.meta.env.BASE_URL': '"/"' },
   logLevel: 'silent',
 })
 
 const animation = await import('file://' + path.join(OUT, 'animation.mjs'))
 const schema = await import('file://' + path.join(OUT, 'sceneSchema.mjs'))
+const graph = await import('file://' + path.join(OUT, 'buildSceneGraph.mjs'))
+const overlays = await import('file://' + path.join(OUT, 'overlays.mjs'))
+const character = await import('file://' + path.join(OUT, 'characterEngine.mjs'))
+const composer = await import('file://' + path.join(OUT, 'composer.mjs'))
+const automap = await import('file://' + path.join(OUT, 'automap.mjs'))
 
 const { sampleVec3, sampleNumber, sampleTrack, evalDriver, combineEffects, findKeyframeIndex, upsertKeyframe, removeKeyframeAt, trackHasKeys, sortTrack } = animation
 const { validateScene, unwrapTrack, parseScene, withSceneDefaults } = schema
@@ -409,6 +425,471 @@ t('withSceneDefaults fills settings', () => {
   assert.equal(doc.settings.duration, 5)
   assert.equal(doc.settings.fps, 30)
   assert.equal(doc.objects.length, 0)
+})
+
+/* ---------------- followPath + cameraShakes (PART 2.2) ---------------- */
+
+console.log('\nfollowPath / cameraShakes:')
+
+t('followPath starts at the first point', () => {
+  const e = animation.evalDriver(
+    { type: 'followPath', points: [[0, 0, 0], [10, 0, 0], [10, 0, 10]], duration: 4 },
+    0,
+  )
+  assert.ok(Array.isArray(e.positionAbsolute))
+  assert.ok(Math.abs(e.positionAbsolute[0]) < 1e-6)
+  assert.ok(Math.abs(e.positionAbsolute[2]) < 1e-6)
+})
+
+t('followPath reaches the last point at t=duration (loop:false)', () => {
+  const e = animation.evalDriver(
+    { type: 'followPath', points: [[0, 0, 0], [10, 0, 0], [10, 0, 10]], duration: 4, loop: false },
+    4,
+  )
+  assert.ok(Math.abs(e.positionAbsolute[0] - 10) < 1e-6, `x=${e.positionAbsolute[0]}`)
+  assert.ok(Math.abs(e.positionAbsolute[2] - 10) < 1e-6, `z=${e.positionAbsolute[2]}`)
+})
+
+t('followPath mid-path is between the endpoints', () => {
+  const e = animation.evalDriver(
+    { type: 'followPath', points: [[0, 0, 0], [10, 0, 0], [10, 0, 10]], duration: 4, loop: false },
+    2,
+  )
+  const [x, , z] = e.positionAbsolute
+  assert.ok(x > 0 && x <= 10 && z >= 0 && z <= 10, `mid=(${x},${z})`)
+})
+
+t('followPath orient yields a yaw rotationDelta', () => {
+  const e = animation.evalDriver(
+    { type: 'followPath', points: [[0, 0, 0], [10, 0, 0], [20, 0, 0]], duration: 4, orient: true },
+    1,
+  )
+  assert.ok(e.rotationDelta, 'expected rotationDelta')
+  assert.equal(e.rotationDelta.length, 3)
+  // path runs along +Z→... tangent mostly +X here: yaw ≈ atan2(1,0) = π/2
+  assert.ok(Math.abs(Math.abs(e.rotationDelta[1]) - Math.PI / 2) < 0.4, `yaw=${e.rotationDelta[1]}`)
+})
+
+t('followPath wraps by default (loop !== false)', () => {
+  const a = animation.evalDriver(
+    { type: 'followPath', points: [[0, 0, 0], [10, 0, 0], [10, 0, 10]], duration: 4 },
+    1,
+  )
+  const b = animation.evalDriver(
+    { type: 'followPath', points: [[0, 0, 0], [10, 0, 0], [10, 0, 10]], duration: 4 },
+    5,
+  )
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(a.positionAbsolute[i] - b.positionAbsolute[i]) < 1e-9)
+})
+
+t('followPath rejects degenerate input', () => {
+  assert.deepEqual(animation.evalDriver({ type: 'followPath', points: [[0, 0, 0]], duration: 4 }, 1), {})
+  assert.deepEqual(animation.evalDriver({ type: 'followPath', points: [[0, 0, 0], [1, 0, 0]], duration: 0 }, 1), {})
+})
+
+t('cameraShakeOffset is zero outside active windows', () => {
+  const shakes = [{ time: 1, duration: 1, intensity: 0.5 }]
+  assert.deepEqual(animation.cameraShakeOffset(shakes, 0), [0, 0, 0])
+  assert.deepEqual(animation.cameraShakeOffset(shakes, 2.5), [0, 0, 0])
+  assert.deepEqual(animation.cameraShakeOffset([], 1), [0, 0, 0])
+})
+
+t('cameraShakeOffset starts at zero and peaks mid-shake', () => {
+  const shakes = [{ time: 1, duration: 1, intensity: 0.5 }]
+  const atStart = animation.cameraShakeOffset(shakes, 1)
+  for (const v of atStart) assert.ok(Math.abs(v) < 1e-9, `start=${v}`)
+  const mid = animation.cameraShakeOffset(shakes, 1.3)
+  const mag = Math.hypot(mid[0], mid[1], mid[2])
+  assert.ok(mag > 1e-4 && mag < 0.5, `mid magnitude=${mag}`)
+})
+
+t('cameraShakeOffset stacks multiple shakes', () => {
+  const one = animation.cameraShakeOffset([{ time: 1, duration: 1, intensity: 0.5 }], 1.3)
+  const two = animation.cameraShakeOffset(
+    [{ time: 1, duration: 1, intensity: 0.5 }, { time: 1, duration: 1, intensity: 0.5 }],
+    1.3,
+  )
+  assert.ok(Math.abs(two[0] - 2 * one[0]) < 1e-9)
+})
+
+/* ---------------- nodeAnimations (PART 2.2) ---------------- */
+
+console.log('\nnodeAnimations:')
+
+t('nodeAnimations sample child node transforms per frame', () => {
+  const doc = schema.createDefaultScene()
+  doc.objects = [
+    {
+      id: 'char',
+      type: 'gltf',
+      src: 'x.glb',
+      nodeAnimations: {
+        Head: {
+          position: {
+            keyframes: [
+              { time: 0, value: [0, 0, 0] },
+              { time: 2, value: [0, 1, 0] },
+            ],
+          },
+          loop: false,
+        },
+      },
+    },
+  ]
+  const root = new THREE.Group()
+  root.name = 'char'
+  root.userData.sceneObject = true
+  root.userData.id = 'char'
+  const head = new THREE.Object3D()
+  head.name = 'Head'
+  root.add(head)
+  root.userData.nodeAnims = [{ node: head, tracks: doc.objects[0].nodeAnimations.Head }]
+
+  graph.applyTimeToRoot(root, null, doc, 1)
+  assert.ok(Math.abs(head.position.y - 0.5) < 1e-6, `y=${head.position.y}`)
+  graph.applyTimeToRoot(root, null, doc, 2)
+  assert.ok(Math.abs(head.position.y - 1) < 1e-6, `y=${head.position.y}`)
+  // loop:false clamps past the end
+  graph.applyTimeToRoot(root, null, doc, 99)
+  assert.ok(Math.abs(head.position.y - 1) < 1e-6, `clamped y=${head.position.y}`)
+})
+
+t('nodeAnimations loop wraps time', () => {
+  const doc = schema.createDefaultScene()
+  const track = {
+    position: {
+      keyframes: [
+        { time: 0, value: [0, 0, 0] },
+        { time: 2, value: [0, 4, 0] },
+      ],
+    },
+    loop: true,
+  }
+  doc.objects = [{ id: 'char', type: 'gltf', src: 'x.glb', nodeAnimations: { Head: track } }]
+  const root = new THREE.Group()
+  root.userData.sceneObject = true
+  root.userData.id = 'char'
+  const head = new THREE.Object3D()
+  root.add(head)
+  root.userData.nodeAnims = [{ node: head, tracks: track }]
+  graph.applyTimeToRoot(root, null, doc, 3) // wraps to t=1 → y=2
+  assert.ok(Math.abs(head.position.y - 2) < 1e-6, `wrapped y=${head.position.y}`)
+})
+
+t('cameraHasAnimation sees cameraShakes', () => {
+  const base = { version: 1, camera: { position: [0, 0, 5], target: [0, 0, 0] }, objects: [] }
+  assert.equal(graph.cameraHasAnimation(schema.withSceneDefaults(base)), false)
+  const shaken = schema.withSceneDefaults({ ...base, cameraShakes: [{ time: 0, duration: 1 }] })
+  assert.equal(graph.cameraHasAnimation(shaken), true)
+})
+
+/* ---------------- animationSequence (PART 2.3) ---------------- */
+
+console.log('\nanimationSequence:')
+
+function makeSeqClip(name, duration) {
+  const track = new THREE.VectorKeyframeTrack(
+    'node.position',
+    [0, duration / 2, duration],
+    [0, 0, 0, 4, 0, 0, 8, 0, 0],
+  )
+  return new THREE.AnimationClip(name, duration, [track])
+}
+
+t('sequence player plays a segment at the right local time', () => {
+  const root = new THREE.Group()
+  const node = new THREE.Object3D()
+  node.name = 'node'
+  root.add(node)
+  const clip = makeSeqClip('walk', 2)
+  const player = character.createSequencePlayer(
+    root,
+    [{ clip: 'walk', start: 1, end: 3, loop: true }],
+    [clip],
+  )
+  player.seek(1) // local 0
+  assert.ok(Math.abs(node.position.x) < 1e-6, `x=${node.position.x}`)
+  player.seek(2) // local 1 → halfway = 4
+  assert.ok(Math.abs(node.position.x - 4) < 1e-6, `x=${node.position.x}`)
+})
+
+t('sequence player is deterministic regardless of seek history', () => {
+  const build = () => {
+    const root = new THREE.Group()
+    const node = new THREE.Object3D()
+    node.name = 'node'
+    root.add(node)
+    return { root, node, player: character.createSequencePlayer(root, [{ clip: 'walk', start: 0, end: 4, loop: true }], [makeSeqClip('walk', 2)]) }
+  }
+  const a = build()
+  a.player.seek(0.5)
+  a.player.seek(1.5)
+  const b = build()
+  b.player.seek(1.5)
+  assert.ok(Math.abs(a.node.position.x - b.node.position.x) < 1e-9, `${a.node.position.x} vs ${b.node.position.x}`)
+})
+
+t('sequence speed scales local time', () => {
+  const root = new THREE.Group()
+  const node = new THREE.Object3D()
+  node.name = 'node'
+  root.add(node)
+  const player = character.createSequencePlayer(
+    root,
+    [{ clip: 'walk', start: 0, end: 4, speed: 2, loop: true }],
+    [makeSeqClip('walk', 2)],
+  )
+  player.seek(0.5) // local = 1.0 → x=4
+  assert.ok(Math.abs(node.position.x - 4) < 1e-6, `x=${node.position.x}`)
+})
+
+t('sequence loop:false clamps at the clip end', () => {
+  const root = new THREE.Group()
+  const node = new THREE.Object3D()
+  node.name = 'node'
+  root.add(node)
+  const player = character.createSequencePlayer(
+    root,
+    [{ clip: 'walk', start: 0, end: 4, loop: false }],
+    [makeSeqClip('walk', 2)],
+  )
+  player.seek(3) // local 3 > clip 2 → clamp to 2 → x=8
+  assert.ok(Math.abs(node.position.x - 8) < 1e-6, `x=${node.position.x}`)
+})
+
+t('sequence disables segments outside their window', () => {
+  const root = new THREE.Group()
+  const node = new THREE.Object3D()
+  node.name = 'node'
+  root.add(node)
+  const player = character.createSequencePlayer(
+    root,
+    [{ clip: 'walk', start: 2, end: 4, loop: true }],
+    [makeSeqClip('walk', 2)],
+  )
+  player.seek(1) // outside window
+  assert.ok(Math.abs(node.position.x) < 1e-6, `x=${node.position.x}`)
+})
+
+t('sequence warns and skips unknown clips', () => {
+  const root = new THREE.Group()
+  const player = character.createSequencePlayer(root, [{ clip: 'nope', start: 0, end: 1 }], [])
+  player.seek(0.5) // no crash
+  assert.ok(true)
+})
+
+/* ---------------- composeClip (PART 2.3) ---------------- */
+
+console.log('\ncomposeClip:')
+
+function makeHumanSkeleton() {
+  const bones = {}
+  const add = (name, parent) => {
+    const b = new THREE.Bone()
+    b.name = name
+    bones[name] = b
+    if (parent) parent.add(b)
+    return b
+  }
+  const root = add('root', null)
+  const pelvis = add('pelvis', root)
+  const spine = add('spine', pelvis)
+  add('head', spine)
+  add('clavicle_l', spine)
+  const upperL = add('upperarm_l', bones.clavicle_l)
+  add('lowerarm_l', upperL)
+  add('clavicle_r', spine)
+  const upperR = add('upperarm_r', bones.clavicle_r)
+  add('lowerarm_r', upperR)
+  add('thigh_l', pelvis)
+  add('calf_l', bones.thigh_l)
+  add('thigh_r', pelvis)
+  add('calf_r', bones.thigh_r)
+  const list = []
+  root.traverse((o) => list.push(o))
+  return { bones, skeleton: new THREE.Skeleton(list) }
+}
+
+t('upper_body_bone_names collects the split-bone subtree', () => {
+  const { skeleton } = makeHumanSkeleton()
+  const set = composer.ComposerClipBuilder.upper_body_bone_names(skeleton, 'spine')
+  assert.ok(set.has('spine'))
+  assert.ok(set.has('head'))
+  assert.ok(set.has('upperarm_l'))
+  assert.ok(!set.has('pelvis'))
+  assert.ok(!set.has('thigh_l'))
+})
+
+t('compose_clip mixes lower-body tracks from lower and upper-body from upper', () => {
+  const { skeleton } = makeHumanSkeleton()
+  const lower = new THREE.AnimationClip('walk', 2, [
+    new THREE.VectorKeyframeTrack('pelvis.position', [0, 2], [0, 0, 0, 0, 1, 0]),
+    new THREE.QuaternionKeyframeTrack('thigh_l.quaternion', [0, 2], [0, 0, 0, 1, 0, 0, 0, 1]),
+  ])
+  const upper = new THREE.AnimationClip('talk', 3, [
+    new THREE.QuaternionKeyframeTrack('upperarm_l.quaternion', [0, 3], [0, 0, 0, 1, 0, 0, 0, 1]),
+    new THREE.QuaternionKeyframeTrack('spine.quaternion', [0, 3], [0, 0, 0, 1, 0, 0, 0, 1]),
+  ])
+  const upperNames = composer.ComposerClipBuilder.upper_body_bone_names(skeleton, 'spine')
+  const composed = composer.ComposerClipBuilder.compose_clip({
+    upper_clip: upper,
+    lower_clip: lower,
+    upper_body_bone_names: upperNames,
+    fps: 30,
+    name: 'walk+talk',
+  })
+  assert.equal(composed.name, 'walk+talk')
+  assert.ok(Math.abs(composed.duration - 3) < 1e-9, `duration=${composed.duration}`)
+  const names = composed.tracks.map((tr) => tr.name)
+  assert.ok(names.includes('pelvis.position'), 'lower keeps pelvis')
+  assert.ok(names.includes('thigh_l.quaternion'), 'lower keeps thighs')
+  assert.ok(names.includes('upperarm_l.quaternion'), 'upper keeps arms')
+  assert.ok(names.includes('spine.quaternion'), 'upper keeps spine')
+  assert.equal(names.length, 4, names.join(','))
+})
+
+/* ---------------- bone-automap (PART 2.3) ---------------- */
+
+console.log('\nbone-automap:')
+
+const M2M_BONES = [
+  'root', 'pelvis', 'spine_01', 'spine_02', 'spine_03',
+  'clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l',
+  'clavicle_r', 'upperarm_r', 'lowerarm_r', 'hand_r',
+  'neck_01', 'head',
+  'thigh_l', 'calf_l', 'foot_l', 'thigh_r', 'calf_r', 'foot_r',
+]
+
+function mkBones(names) {
+  return names.map((n) => {
+    const b = new THREE.Bone()
+    b.name = n
+    return b
+  })
+}
+
+t('detect_mapping_type recognizes identical Mesh2Motion rigs', () => {
+  const type = automap.BoneAutoMapper.detect_mapping_type(M2M_BONES, M2M_BONES)
+  assert.equal(type, 'mesh2motion')
+})
+
+t('detect_mapping_type recognizes Mixamo rigs', () => {
+  const mixamo = [
+    'mixamorigHips', 'mixamorigSpine', 'mixamorigSpine1', 'mixamorigSpine2',
+    'mixamorigNeck', 'mixamorigHead',
+    'mixamorigLeftShoulder', 'mixamorigLeftArm', 'mixamorigLeftForeArm', 'mixamorigLeftHand',
+    'mixamorigRightShoulder', 'mixamorigRightArm', 'mixamorigRightForeArm', 'mixamorigRightHand',
+    'mixamorigLeftUpLeg', 'mixamorigLeftLeg', 'mixamorigLeftFoot',
+    'mixamorigRightUpLeg', 'mixamorigRightLeg', 'mixamorigRightFoot',
+  ]
+  const type = automap.BoneAutoMapper.detect_mapping_type(M2M_BONES, mixamo)
+  assert.equal(type, 'mixamo')
+})
+
+t('map_bones maps Mixamo Hips onto pelvis', () => {
+  const mixamoNames = [
+    'mixamorigHips', 'mixamorigSpine', 'mixamorigSpine1', 'mixamorigSpine2',
+    'mixamorigNeck', 'mixamorigHead',
+    'mixamorigLeftShoulder', 'mixamorigLeftArm', 'mixamorigLeftForeArm', 'mixamorigLeftHand',
+    'mixamorigRightShoulder', 'mixamorigRightArm', 'mixamorigRightForeArm', 'mixamorigRightHand',
+    'mixamorigLeftUpLeg', 'mixamorigLeftLeg', 'mixamorigLeftFoot',
+    'mixamorigRightUpLeg', 'mixamorigRightLeg', 'mixamorigRightFoot',
+  ]
+  const mapping = automap.BoneAutoMapper.map_bones(
+    mkBones(M2M_BONES),
+    mkBones(mixamoNames),
+    'mixamo',
+  )
+  assert.equal(mapping.get('mixamorigHips'), 'pelvis', JSON.stringify([...mapping]))
+  assert.ok(mapping.size >= 15, `mapped ${mapping.size}`)
+})
+
+t('map_bones canonical slots map a custom humanoid rig', () => {
+  const custom = ['Hips', 'Spine', 'Spine1', 'LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm', 'LeftUpLeg', 'LeftLeg', 'RightUpLeg', 'RightLeg', 'Head']
+  const mapping = automap.BoneAutoMapper.map_bones(mkBones(M2M_BONES), mkBones(custom), 'custom')
+  assert.ok(mapping.size > 0, 'expected some mapping')
+  assert.equal(mapping.get('Hips'), 'pelvis', JSON.stringify([...mapping]))
+})
+
+/* ---------------- overlay anchor (bug 5 / PART 2) ---------------- */
+
+console.log('\noverlay anchor:')
+
+t('anchor overrides xPercent/yPercent', () => {
+  const [x, y] = overlays.posOf({ anchor: [0.7, 0.2], xPercent: 0.1, yPercent: 0.9 }, 0.5, 0.5)
+  assert.equal(x, 0.7)
+  assert.equal(y, 0.2)
+})
+
+t('falls back to xPercent/yPercent without anchor', () => {
+  const [x, y] = overlays.posOf({ xPercent: 0.1, yPercent: 0.9 }, 0.5, 0.5)
+  assert.equal(x, 0.1)
+  assert.equal(y, 0.9)
+})
+
+t('defaults apply when neither is set', () => {
+  const [x, y] = overlays.posOf({}, 0.3, 0.4)
+  assert.equal(x, 0.3)
+  assert.equal(y, 0.4)
+})
+
+/* ---------------- schema: character fields (PART 2.3) ---------------- */
+
+console.log('\nschema character fields:')
+
+t('accepts preset/retargetFrom/animationSequence/composeClip', () => {
+  const doc = {
+    version: 1,
+    camera: { position: [0, 0, 5], target: [0, 0, 0] },
+    objects: [
+      {
+        id: 'hero',
+        type: 'gltf',
+        preset: 'human',
+        retargetFrom: true,
+        composeClip: { lower: 'walk', upper: 'idle-talking', splitBone: 'spine' },
+        animationSequence: [
+          { clip: 'idle-a', start: 0, end: 2 },
+          { clip: 'walk', start: 2, end: 5, speed: 1.5, fadeIn: 0.3, loop: true },
+        ],
+      },
+    ],
+  }
+  const r = schema.validateScene(doc)
+  assert.equal(r.ok, true, r.errors.map((e) => `${e.path}: ${e.message}`).join('\n'))
+})
+
+t('rejects sequence with end <= start', () => {
+  const doc = {
+    version: 1,
+    camera: { position: [0, 0, 5], target: [0, 0, 0] },
+    objects: [{ id: 'a', type: 'gltf', src: 'x.glb', animationSequence: [{ clip: 'walk', start: 2, end: 2 }] }],
+  }
+  const r = schema.validateScene(doc)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some((e) => /end must be greater than start/.test(e.message)), JSON.stringify(r.errors))
+})
+
+t('rejects composeClip missing clip names', () => {
+  const doc = {
+    version: 1,
+    camera: { position: [0, 0, 5], target: [0, 0, 0] },
+    objects: [{ id: 'a', type: 'gltf', src: 'x.glb', composeClip: { lower: '', upper: 'idle' } }],
+  }
+  const r = schema.validateScene(doc)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some((e) => /composeClip/.test(e.message)), JSON.stringify(r.errors))
+})
+
+t('rejects bad sequence speed', () => {
+  const doc = {
+    version: 1,
+    camera: { position: [0, 0, 5], target: [0, 0, 0] },
+    objects: [{ id: 'a', type: 'gltf', src: 'x.glb', animationSequence: [{ clip: 'walk', start: 0, end: 1, speed: 0 }] }],
+  }
+  const r = schema.validateScene(doc)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some((e) => /speed/.test(e.message)), JSON.stringify(r.errors))
 })
 
 /* ---------------- templates (real files) ---------------- */

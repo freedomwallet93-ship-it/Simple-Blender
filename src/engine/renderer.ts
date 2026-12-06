@@ -16,6 +16,11 @@ import * as THREE from 'three'
 import type { SceneJSON } from '../schema/sceneSchema'
 import { withSceneDefaults } from '../schema/sceneSchema'
 import { buildSceneGraph, collectSceneObjects } from './buildSceneGraph'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { drawHud } from './overlays'
 import { getState } from '../store'
 
@@ -29,7 +34,7 @@ export interface RenderProgress {
   frame: number
   total: number
   percent: number
-  phase: 'setup' | 'render' | 'encode' | 'finalize'
+  phase: 'setup' | 'loading models' | 'render' | 'encode' | 'finalize'
 }
 
 export interface RenderVideoOptions {
@@ -65,6 +70,8 @@ export interface RenderVideoResult {
   frames?: number
   duration?: number
   elapsedMs?: number
+  /** True when WebCodecs was unavailable and MediaRecorder (wall-clock) was used. */
+  fallback?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -169,6 +176,91 @@ async function pickEncoderPlan(width: number, height: number, fps: number, bitra
 /* Main entry point                                                    */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Render pipeline: tone mapping + studio IBL + optional bloom         */
+/* ------------------------------------------------------------------ */
+
+interface RenderPipeline {
+  /** Draw one 3D frame (through bloom composer when configured). */
+  render3D: () => void
+  dispose: () => void
+}
+
+function createRenderPipeline(
+  renderer: THREE.WebGLRenderer,
+  doc: SceneJSON,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+): RenderPipeline {
+  // filmic tone mapping (settings.toneMapping: 'aces' default | 'none')
+  renderer.toneMapping = doc.settings?.toneMapping === 'none' ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = doc.settings?.toneMappingExposure ?? 1.08
+
+  // offline procedural studio IBL — zero network, big quality win on CPU renders
+  let envRT: THREE.WebGLRenderTarget | null = null
+  let pmrem: THREE.PMREMGenerator | null = null
+  if (doc.settings?.environment !== false) {
+    pmrem = new THREE.PMREMGenerator(renderer)
+    const room = new RoomEnvironment()
+    envRT = pmrem.fromScene(room, 0.04)
+    scene.environment = envRT.texture
+    scene.environmentIntensity = 0.45
+    room.traverse((o: any) => {
+      o.geometry?.dispose?.()
+      const m = o.material
+      if (m) (Array.isArray(m) ? m : [m]).forEach((mm: any) => mm.dispose?.())
+    })
+  }
+
+  // optional bloom (batteries, nerves, energy arcs)
+  let composer: EffectComposer | null = null
+  const bloom = doc.settings?.bloom
+  if (bloom) {
+    composer = new EffectComposer(renderer)
+    composer.addPass(new RenderPass(scene, camera))
+    composer.addPass(
+      new UnrealBloomPass(
+        new THREE.Vector2(renderer.domElement.width, renderer.domElement.height),
+        bloom.strength ?? 0.6,
+        bloom.radius ?? 0.4,
+        bloom.threshold ?? 0.85,
+      ),
+    )
+    composer.addPass(new OutputPass()) // tone map + sRGB on the final blit
+    composer.setSize(renderer.domElement.width, renderer.domElement.height)
+  }
+
+  return {
+    render3D: () => {
+      if (composer) composer.render()
+      else renderer.render(scene, camera)
+    },
+    dispose: () => {
+      composer?.dispose?.()
+      envRT?.texture.dispose()
+      pmrem?.dispose?.()
+      scene.environment = null
+    },
+  }
+}
+
+/**
+ * Await every async .glb load under `root`. createGltfGroup stores a
+ * `userData.readyPromise` that always settles (resolve even on error), so a
+ * missing model can never hang a render — but a loading one must finish before
+ * frame 0 or it renders as the 1x1x1 placeholder box.
+ */
+async function awaitSceneReady(root: THREE.Object3D): Promise<void> {
+  const promises: Promise<unknown>[] = []
+  root.traverse((o) => {
+    const p = o.userData?.readyPromise
+    if (p && typeof p.then === 'function') promises.push(p as Promise<unknown>)
+  })
+  if (promises.length) {
+    await Promise.all(promises)
+  }
+}
+
 export async function renderVideo(options: RenderVideoOptions = {}): Promise<RenderVideoResult> {
   const startedAt = performance.now()
   const doc = withSceneDefaults(options.scene ?? getState().scene)
@@ -199,7 +291,7 @@ export async function renderVideo(options: RenderVideoOptions = {}): Promise<Ren
 
   let renderer: THREE.WebGLRenderer
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, alpha: false, stencil: true })
   } catch (e) {
     return { ok: false, error: `WebGL unavailable: ${(e as Error).message}` }
   }
@@ -208,13 +300,17 @@ export async function renderVideo(options: RenderVideoOptions = {}): Promise<Ren
   renderer.shadowMap.enabled = doc.settings?.shadow !== false
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
   renderer.outputColorSpace = THREE.SRGBColorSpace
-  renderer.toneMapping = THREE.NoToneMapping
-  renderer.localClippingEnabled = true // clipping-plane cutaways
+  renderer.localClippingEnabled = true // clipping-plane cutaways (stencil caps too)
 
   const graph = buildSceneGraph(doc)
   // aspect matches output
   graph.camera.aspect = width / height
   graph.camera.updateProjectionMatrix()
+
+  // wait for async .glb loads before stepping any frames (bug: grey placeholders)
+  progress({ frame: 0, total, percent: 0, phase: 'loading models' })
+  await awaitSceneReady(graph.root)
+  const pipeline = createRenderPipeline(renderer, doc, graph.scene, graph.camera)
 
   // 2D HUD composited on top of every frame (overlays + captions)
   const overlayCanvas = document.createElement('canvas')
@@ -229,7 +325,7 @@ export async function renderVideo(options: RenderVideoOptions = {}): Promise<Ren
 
   const renderFrame = (t: number) => {
     graph.applyTime(t)
-    renderer.render(graph.scene, graph.camera)
+    pipeline.render3D()
     if ((doc.overlays && doc.overlays.length) || doc.captions) {
       drawHud(overlayCtx, doc, t, graph.camera, width, height, objectsMap)
       outputCtx.drawImage(canvas, 0, 0)
@@ -271,11 +367,13 @@ export async function renderVideo(options: RenderVideoOptions = {}): Promise<Ren
       frames: total,
       duration: total / fps,
       elapsedMs: Math.round(performance.now() - startedAt),
+      fallback: !plan,
     }
   } catch (e) {
     const msg = (e as Error)?.message ?? String(e)
     return { ok: false, error: msg === 'aborted' ? 'aborted' : `Render failed: ${msg}` }
   } finally {
+    pipeline?.dispose?.()
     graph.dispose()
     renderer.dispose()
   }
@@ -500,7 +598,7 @@ export async function renderContactSheet(options: ContactSheetOptions = {}): Pro
     const glCanvas = document.createElement('canvas')
     glCanvas.width = cellW
     glCanvas.height = cellH
-    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, alpha: false })
+    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, alpha: false, stencil: true })
     renderer.setPixelRatio(1)
     renderer.setSize(cellW, cellH, false)
     renderer.shadowMap.enabled = doc.settings?.shadow !== false
@@ -511,6 +609,10 @@ export async function renderContactSheet(options: ContactSheetOptions = {}): Pro
     const graph = buildSceneGraph(doc)
     graph.camera.aspect = cellW / cellH
     graph.camera.updateProjectionMatrix()
+
+    // wait for async .glb loads before the first cell (bug: grey placeholders)
+    await awaitSceneReady(graph.root)
+    const pipeline = createRenderPipeline(renderer, doc, graph.scene, graph.camera)
 
     const overlayCanvas = document.createElement('canvas')
     overlayCanvas.width = cellW
@@ -532,7 +634,7 @@ export async function renderContactSheet(options: ContactSheetOptions = {}): Pro
     for (let i = 0; i < times.length; i++) {
       const t = times[i]
       graph.applyTime(t)
-      renderer.render(graph.scene, graph.camera)
+      pipeline.render3D()
 
       cellCtx.drawImage(glCanvas, 0, 0)
       if ((doc.overlays && doc.overlays.length) || doc.captions) {
@@ -562,6 +664,7 @@ export async function renderContactSheet(options: ContactSheetOptions = {}): Pro
     }
 
     const base64 = sheet.toDataURL('image/png').split(',')[1] ?? ''
+    pipeline.dispose()
     graph.dispose()
     renderer.dispose()
 

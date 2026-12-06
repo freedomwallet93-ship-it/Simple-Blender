@@ -173,6 +173,69 @@ const AXIS_INDEX: Record<'x' | 'y' | 'z', 0 | 1 | 2> = { x: 0, y: 1, z: 2 }
  * Evaluate one driver at time t (deterministic, closed-form).
  * Returns the deltas/absolute position to apply on top of keyframes.
  */
+/**
+ * Catmull-Rom point on a polyline of control points, u in [0,1] over the WHOLE
+ * path (endpoints clamped). Pure TS — animation.ts must never import three.
+ */
+export function catmullRomPoint(points: Vec3[], u: number): Vec3 {
+  const n = points.length
+  if (n === 0) return [0, 0, 0]
+  if (n === 1) return [...points[0]] as Vec3
+  const uu = Math.min(1, Math.max(0, u))
+  const segs = n - 1
+  const t = uu * segs
+  const i = Math.min(segs - 1, Math.floor(t))
+  const f = t - i
+  const p0 = points[Math.max(0, i - 1)]
+  const p1 = points[i]
+  const p2 = points[i + 1]
+  const p3 = points[Math.min(n - 1, i + 2)]
+  const out: Vec3 = [0, 0, 0]
+  for (let k = 0; k < 3; k++) {
+    const a0 = p1[k]
+    const a1 = 0.5 * (p2[k] - p0[k])
+    const a2 = p0[k] - 2.5 * p1[k] + 2 * p2[k] - 0.5 * p3[k]
+    const a3 = 0.5 * (p3[k] - p0[k]) + 1.5 * (p1[k] - p2[k])
+    out[k] = a0 + a1 * f + a2 * f * f + a3 * f * f * f
+  }
+  return out
+}
+
+/** Tangent (normalized) of the Catmull-Rom path at u via central difference. */
+export function catmullRomTangent(points: Vec3[], u: number): Vec3 {
+  const eps = 1e-3
+  const a = catmullRomPoint(points, Math.max(0, u - eps))
+  const b = catmullRomPoint(points, Math.min(1, u + eps))
+  const d: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+  const len = Math.hypot(d[0], d[1], d[2])
+  if (len < 1e-9) return [0, 0, 1]
+  return [d[0] / len, d[1] / len, d[2] / len]
+}
+
+/**
+ * Deterministic screen-shake offset at time `t` (port of Mesh2Motion
+ * CameraShake: decaying sine waves at three frequencies per axis).
+ */
+export function cameraShakeOffset(
+  shakes: { time: number; duration: number; intensity?: number }[],
+  t: number,
+): Vec3 {
+  let ox = 0
+  let oy = 0
+  let oz = 0
+  for (const sh of shakes) {
+    const dt = t - sh.time
+    if (dt < 0 || dt > sh.duration) continue
+    const decay = 1 - dt / sh.duration
+    const strength = (sh.intensity ?? 0.02) * decay
+    const e = dt * 2 * Math.PI
+    ox += Math.sin(e * 3.1) * strength
+    oy += Math.sin(e * 4.7) * strength
+    oz += Math.sin(e * 2.3) * strength
+  }
+  return [ox, oy, oz]
+}
+
 export function evalDriver(driver: Driver, t: number): DriverEffect {
   switch (driver.type) {
     case 'spin': {
@@ -203,6 +266,22 @@ export function evalDriver(driver: Driver, t: number): DriverEffect {
       const d: Vec3 = [0, 0, 0]
       d[AXIS_INDEX[axis]] = v
       return { positionDelta: d }
+    }
+    case 'followPath': {
+      const pts = driver.points
+      if (!Array.isArray(pts) || pts.length < 2 || !(driver.duration > 0)) return {}
+      let u = t / driver.duration
+      if (driver.loop !== false) u = u - Math.floor(u) // wrap
+      else u = Math.min(1, Math.max(0, u))
+      const effect: DriverEffect = { positionAbsolute: catmullRomPoint(pts, u) }
+      if (driver.orient) {
+        // +Z forward (arrow convention): yaw from tangent XY, pitch from Y
+        const tan = catmullRomTangent(pts, u)
+        const ry = Math.atan2(tan[0], tan[2])
+        const rx = -Math.atan2(tan[1], Math.hypot(tan[0], tan[2]))
+        effect.rotationDelta = [rx, ry, 0]
+      }
+      return effect
     }
     default:
       return {}

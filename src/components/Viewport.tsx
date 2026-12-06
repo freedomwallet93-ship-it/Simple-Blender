@@ -14,6 +14,7 @@ import { applyObjectConfig, createObject3D, disposeObject } from '../engine/crea
 import { buildLights, disposeLights, getPresetLights } from '../engine/lights'
 import { applyTimeToRoot, cameraHasAnimation, collectSceneObjects } from '../engine/buildSceneGraph'
 import { drawHud } from '../engine/overlays'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { registry, viewport } from '../engine/registry'
 import { applyCameraBase, signalStudioReady } from '../engine/StudioAPI'
 import { getDuration, getState, useStudio } from '../store'
@@ -401,14 +402,27 @@ export function Viewport() {
       <Canvas
         shadows
         dpr={[1, 2]}
-        gl={{ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' }}
+        gl={{ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance', stencil: true }}
         camera={{ fov: 50, near: 0.1, far: 2000, position: [7, 5, 9] }}
-        onCreated={({ gl }) => {
+        onCreated={({ gl, scene }) => {
           gl.shadowMap.enabled = true
           gl.shadowMap.type = THREE.PCFSoftShadowMap
           gl.outputColorSpace = THREE.SRGBColorSpace
-          gl.toneMapping = THREE.NoToneMapping
-          gl.localClippingEnabled = true // clipping-plane cutaways
+          // match batch-renderer look: filmic ACES + offline studio IBL
+          gl.toneMapping = THREE.ACESFilmicToneMapping
+          gl.toneMappingExposure = 1.08
+          gl.localClippingEnabled = true // clipping-plane cutaways (stencil caps too)
+          const pmrem = new THREE.PMREMGenerator(gl)
+          const room = new RoomEnvironment()
+          const envRT = pmrem.fromScene(room, 0.04)
+          scene.environment = envRT.texture
+          scene.environmentIntensity = 0.45
+          room.traverse((o: any) => {
+            o.geometry?.dispose?.()
+            const m = o.material
+            if (m) (Array.isArray(m) ? m : [m]).forEach((mm: any) => mm.dispose?.())
+          })
+          pmrem.dispose()
           setTimeout(() => signalStudioReady(), 0)
         }}
         onPointerMissed={() => {

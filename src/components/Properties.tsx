@@ -386,6 +386,17 @@ function ObjectProperties({ obj }: { obj: ObjectConfig }) {
               />
             </div>
             <div className="field-row">
+              <span className="field-label">Cap color</span>
+              <ColorInput
+                value={material.clippingPlane.capColor ?? ''}
+                onChange={(v) =>
+                  updateObject(obj.id, {
+                    material: { ...material, clippingPlane: { ...material.clippingPlane!, capColor: v || undefined } },
+                  })
+                }
+              />
+            </div>
+            <div className="field-row">
               <span className="field-label">Space</span>
               <SelectInput
                 value={material.clippingPlane.space ?? 'world'}

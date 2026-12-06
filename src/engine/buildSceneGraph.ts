@@ -21,7 +21,7 @@ import {
   updateEmitter,
   type CreateObjectOptions,
 } from './createObject3D'
-import { combineEffects, evalDriver, sampleNumber, sampleVec3, trackHasKeys } from './animation'
+import { cameraShakeOffset, combineEffects, evalDriver, sampleNumber, sampleVec3, trackHasKeys } from './animation'
 
 /** fov (degrees) from a 36mm-sensor focal length in mm. */
 export function focalLengthToFov(mm: number): number {
@@ -85,7 +85,8 @@ export function cameraHasAnimation(doc: SceneJSON): boolean {
     (a?.target && trackHasKeys(a.target)) ||
     (a?.fov && trackHasKeys(a.fov)) ||
     (doc.cameraCuts && doc.cameraCuts.length) ||
-    (doc.camera?.constraints && doc.camera.constraints.length)
+    (doc.camera?.constraints && doc.camera.constraints.length) ||
+    (doc.cameraShakes && doc.cameraShakes.length)
   )
 }
 
@@ -196,6 +197,30 @@ export function applyTimeToRoot(
     const mixer = node.userData.mixer as THREE.AnimationMixer | undefined
     if (mixer) mixer.setTime(t * (node.userData.clipSpeed ?? 1))
 
+    // deterministic multi-clip sequence (characterEngine) — pure function of t
+    const sequence = node.userData.sequence as { seek(t: number): void } | undefined
+    if (sequence) sequence.seek(t)
+
+    // per-node keyframe animation inside a .glb (nodeAnimations)
+    const nodeAnims = node.userData.nodeAnims as { node: THREE.Object3D; tracks: { position?: any; rotation?: any; scale?: any; loop?: boolean } }[] | undefined
+    if (nodeAnims) {
+      for (const na of nodeAnims) {
+        const loop = na.tracks.loop === true
+        if (na.tracks.position && trackHasKeys(na.tracks.position)) {
+          const v = sampleVec3(na.tracks.position, t, loop)
+          if (v) na.node.position.set(v[0], v[1], v[2])
+        }
+        if (na.tracks.rotation && trackHasKeys(na.tracks.rotation)) {
+          const v = sampleVec3(na.tracks.rotation, t, loop)
+          if (v) na.node.rotation.set(v[0], v[1], v[2])
+        }
+        if (na.tracks.scale && trackHasKeys(na.tracks.scale)) {
+          const v = sampleVec3(na.tracks.scale, t, loop)
+          if (v) na.node.scale.set(v[0], v[1], v[2])
+        }
+      }
+    }
+
     // instanced particle emitter
     if (cfg.type === 'emitter') {
       const content = contentOf(node)
@@ -242,12 +267,31 @@ export function applyTimeToRoot(
 export function applyCameraTime(camera: THREE.PerspectiveCamera, doc: SceneJSON, t: number) {
   const a = doc.camera?.animation
   const hasTracks = !!((a?.position && trackHasKeys(a.position)) || (a?.target && trackHasKeys(a.target)) || (a?.fov && trackHasKeys(a.fov)))
-  if (!hasTracks && !(doc.cameraCuts && doc.cameraCuts.length)) return
-  const s = sampleCamera(doc, t)
-  camera.position.set(s.position[0], s.position[1], s.position[2])
-  camera.fov = s.fov
-  camera.updateProjectionMatrix()
-  camera.lookAt(s.target[0], s.target[1], s.target[2])
+  const hasCuts = !!(doc.cameraCuts && doc.cameraCuts.length)
+  const shakes = doc.cameraShakes ?? []
+  if (!hasTracks && !hasCuts && shakes.length === 0) return
+
+  if (hasTracks || hasCuts) {
+    const s = sampleCamera(doc, t)
+    camera.position.set(s.position[0], s.position[1], s.position[2])
+    camera.fov = s.fov
+    camera.updateProjectionMatrix()
+    camera.lookAt(s.target[0], s.target[1], s.target[2])
+  } else {
+    // shake-only: reset to base config each frame so the offset never accumulates
+    camera.position.fromArray(doc.camera.position)
+    if (doc.camera.focalLength && !doc.camera.fov) camera.fov = focalLengthToFov(doc.camera.focalLength)
+    else camera.fov = doc.camera.fov ?? 50
+    camera.updateProjectionMatrix()
+    camera.lookAt(doc.camera.target[0], doc.camera.target[1], doc.camera.target[2])
+  }
+
+  if (shakes.length) {
+    const off = cameraShakeOffset(shakes, t)
+    camera.position.x += off[0]
+    camera.position.y += off[1]
+    camera.position.z += off[2]
+  }
 }
 
 /**

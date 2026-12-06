@@ -17,11 +17,14 @@ import * as THREE from 'three'
 import { FontLoader, type Font, type FontData } from 'three/examples/jsm/loaders/FontLoader.js'
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import helvetikerBold from 'three/examples/fonts/helvetiker_bold.typeface.json'
 import type { GeometryConfig, MaterialConfig, ObjectConfig, Vec3 } from '../schema/sceneSchema'
 import { trackHasKeys } from './animation'
+import { presetModelUrl, setupCharacterAnimation } from './characterEngine'
 
 /* ------------------------------------------------------------------ */
 /* Material                                                            */
@@ -76,6 +79,41 @@ export function createMaterial(cfg: MaterialConfig | undefined): THREE.MeshStand
 }
 
 /** Update an existing material in place from config (avoids rebuilding). */
+/**
+ * Apply ONLY the fields explicitly present in cfg — used for gltf materials so
+ * baked GLB textures/colors are never clobbered with defaults.
+ */
+export function applyMaterialConfigPartial(mat: THREE.Material, cfg: MaterialConfig | undefined) {
+  if (!cfg) return
+  const anyMat = mat as any
+  if (cfg.color !== undefined && anyMat.color && !anyMat.userData?.lockColor) anyMat.color.set(cfg.color)
+  if (cfg.roughness !== undefined && 'roughness' in anyMat) anyMat.roughness = cfg.roughness
+  if (cfg.metalness !== undefined && 'metalness' in anyMat) anyMat.metalness = cfg.metalness
+  if (cfg.emissive !== undefined && 'emissive' in anyMat) anyMat.emissive.set(cfg.emissive)
+  if (cfg.emissiveIntensity !== undefined && 'emissive' in anyMat) anyMat.emissiveIntensity = cfg.emissiveIntensity
+  if (cfg.wireframe !== undefined && 'wireframe' in anyMat) anyMat.wireframe = cfg.wireframe
+  if (cfg.flatShading !== undefined && 'flatShading' in anyMat) anyMat.flatShading = cfg.flatShading
+  if (cfg.side !== undefined) {
+    anyMat.side = cfg.side === 'double' ? THREE.DoubleSide : cfg.side === 'back' ? THREE.BackSide : THREE.FrontSide
+  }
+  if (cfg.opacity !== undefined) {
+    anyMat.opacity = cfg.opacity
+    anyMat.transparent = (cfg.transparent ?? false) || cfg.opacity < 1
+  }
+  anyMat.needsUpdate = true
+  applyClippingConfig(mat, cfg)
+}
+
+/** Clone-time bookkeeping for GLB materials: remember originals for ghost restore. */
+function prepareGltfMaterial(mat: THREE.Material, cfg: MaterialConfig | undefined) {
+  const anyMat = mat as any
+  if (anyMat.color) anyMat.userData.baseColor = anyMat.color.clone()
+  anyMat.userData.opacityBase = anyMat.opacity ?? 1
+  anyMat.userData.baseTransparent = anyMat.transparent === true
+  anyMat.userData.baseWireframe = anyMat.wireframe === true
+  applyMaterialConfigPartial(mat, cfg)
+}
+
 export function applyMaterialConfig(mat: THREE.Material, cfg: MaterialConfig | undefined) {
   const m = mat as THREE.MeshStandardMaterial & Record<string, any>
   const opacity = cfg?.opacity ?? 1
@@ -127,6 +165,7 @@ function applyClippingConfig(mat: THREE.Material, cfg: MaterialConfig | undefine
     constant: cp.constant,
     space: cp.space ?? 'world',
     plane: anyMat.clippingPlanes[0],
+    capColor: (cp as { capColor?: string }).capColor,
   }
 }
 
@@ -430,7 +469,60 @@ export function updateEmitter(mesh: THREE.InstancedMesh, cfg: GeometryConfig | u
 /* GLTF loading                                                        */
 /* ------------------------------------------------------------------ */
 
+/* Draco decoder wasm/js shipped in public/draco/ (works offline). */
+const dracoLoader = new DRACOLoader()
+dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/`)
+
 const gltfLoader = new GLTFLoader()
+gltfLoader.setDRACOLoader(dracoLoader)
+gltfLoader.setMeshoptDecoder(MeshoptDecoder)
+
+/**
+ * KHR_materials_pbrSpecularGlossiness (Sketchfab/Fab legacy) -> core
+ * pbrMetallicRoughness. Converts diffuse color/texture (preserved exactly) and
+ * glossiness -> roughness so models like kukirin_g4.glb stop rendering flat grey
+ * in three r169+ (which dropped native specGloss support).
+ *
+ * Registered as a parser plugin named exactly like the extension so three
+ * treats it as known, and runs in beforeRoot() -- before any material loads.
+ */
+function KHR_materials_pbrSpecularGlossiness(parser: { json: any }) {
+  return {
+    name: 'KHR_materials_pbrSpecularGlossiness',
+    beforeRoot() {
+      try {
+        convertSpecGlossMaterials(parser.json)
+      } catch (e) {
+        console.warn('[studio] specGloss conversion failed', e)
+      }
+      return null
+    },
+  }
+}
+gltfLoader.register(KHR_materials_pbrSpecularGlossiness as any)
+
+/** Rewrite specGloss material defs in-place -> metallic-roughness. Returns count. */
+function convertSpecGlossMaterials(json: any): number {
+  if (!json || !Array.isArray(json.materials)) return 0
+  let n = 0
+  for (const m of json.materials) {
+    const ext = m?.extensions?.['KHR_materials_pbrSpecularGlossiness']
+    if (!ext) continue
+    const mr: any = {}
+    if (Array.isArray(ext.diffuseFactor)) mr.baseColorFactor = ext.diffuseFactor
+    if (ext.diffuseTexture) mr.baseColorTexture = ext.diffuseTexture
+    const gloss = typeof ext.glossinessFactor === 'number' ? ext.glossinessFactor : 1
+    mr.roughnessFactor = Math.min(1, Math.max(0, 1 - gloss))
+    mr.metallicFactor = 0 // dielectric approximation (specular ignored)
+    m.pbrMetallicRoughness = mr
+    delete m.extensions['KHR_materials_pbrSpecularGlossiness']
+    if (m.extensions && Object.keys(m.extensions).length === 0) delete m.extensions
+    n++
+  }
+  if (n > 0) console.log(`[studio] converted ${n} specGloss material(s) to metallic-roughness`)
+  return n
+}
+
 const gltfPromises = new Map<string, Promise<any>>()
 
 function loadGLTF(src: string): Promise<any> {
@@ -576,20 +668,25 @@ function createGltfGroup(config: ObjectConfig, options: CreateObjectOptions): TH
   ph.name = '__gltf_placeholder__'
   group.add(ph)
 
-  const src = config.src
+  const src = config.src ?? (config.preset ? presetModelUrl(config.preset) : undefined)
   if (src) {
-    loadGLTF(src)
+    // Readers (batch renderer) await this before stepping frames so .glb models
+    // are fully loaded instead of rendering the 1×1×1 placeholder box.
+    const ready = loadGLTF(src)
       .then((gltf) => {
-        let content: THREE.Object3D = gltf.scene
+        // per-instance clone: gltf.scene is CACHED — extraction/fit must never mutate it
+        let content: THREE.Object3D = cloneSkeleton(gltf.scene)
 
         // extract a named sub-object from a multi-model pack
         if (config.nodeName) {
-          const found = gltf.scene.getObjectByName(config.nodeName)
+          const found = content.getObjectByName(config.nodeName)
           if (found) {
-            gltf.scene.updateMatrixWorld(true)
+            content.updateMatrixWorld(true)
             const world = found.matrixWorld.clone()
             found.removeFromParent()
-            found.applyMatrix4(world) // bake pack transform
+            // decompose bakes the pack transform WITHOUT double-applying the
+            // node's own local transform (applyMatrix4 would rotate twice)
+            world.decompose(found.position, found.quaternion, found.scale)
             content = found
           } else {
             console.warn(`[studio] nodeName "${config.nodeName}" not found in ${src}`)
@@ -602,6 +699,11 @@ function createGltfGroup(config: ObjectConfig, options: CreateObjectOptions): TH
         fit.add(content)
         group.add(fit)
 
+        // optional pre-rotation for Z-up packs (applied before fit measurement)
+        if (config.preRotation) {
+          fit.rotation.set(config.preRotation[0] ?? 0, config.preRotation[1] ?? 0, config.preRotation[2] ?? 0)
+        }
+
         const applyFit = () => {
           fit.updateMatrixWorld(true)
           const box = new THREE.Box3().setFromObject(fit)
@@ -610,10 +712,16 @@ function createGltfGroup(config: ObjectConfig, options: CreateObjectOptions): TH
             const s = config.targetHeight / size.y
             fit.scale.setScalar(s)
             fit.updateMatrixWorld(true)
+          }
+          if (config.autoGround) {
+            // ground Y to 0 AND center X/Z — Sketchfab/grid-packed models are
+            // often off-origin; without this they render off-screen.
+            fit.updateMatrixWorld(true)
             const box2 = new THREE.Box3().setFromObject(fit)
-            if (config.autoGround) fit.position.y -= box2.min.y
-          } else if (config.autoGround) {
-            fit.position.y -= box.min.y
+            const center = box2.getCenter(new THREE.Vector3())
+            fit.position.x -= center.x
+            fit.position.z -= center.z
+            fit.position.y -= box2.min.y
           }
         }
         applyFit()
@@ -633,9 +741,44 @@ function createGltfGroup(config: ObjectConfig, options: CreateObjectOptions): TH
           }
         })
 
+        // Materials: GLB materials are SHARED with the cached gltf.scene — clone
+        // them per instance, record original color/opacity (so ghost/dissolve can
+        // restore), then apply ONLY the fields the user explicitly set (never the
+        // #c9c9c9 default that would destroy baked textures), and attach
+        // clipping / outline / ghost layers now that real meshes exist.
+        fit.traverse((o) => {
+          const mesh = o as THREE.Mesh
+          if (!mesh.isMesh) return
+          const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+          const cloned = list.map((m) => {
+            if (!m) return m
+            const c = m.clone()
+            prepareGltfMaterial(c, config.material)
+            return c
+          })
+          mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0]
+
+          if (config.material?.outline) ensureOutline(mesh, config.material.outline)
+          const ghost = config.material?.ghost ?? 0
+          const wantsGhost = ghost > 0 || trackHasKeys(config.animation?.ghost as any)
+          if (wantsGhost && !(mesh as THREE.InstancedMesh).isInstancedMesh) ensureGhostWire(mesh)
+          if (wantsGhost || ghost > 0) setGhost(mesh, ghost)
+          updateLocalClipping(group, mesh, config, undefined)
+        })
+
+        // character path (preset / retarget / sequence / compose): the character
+        // engine owns playback — it may load preset clip files before building
+        // the mixer or sequence player
+        const isCharacter = !!(
+          config.preset ||
+          config.animationSequence ||
+          config.composeClip ||
+          config.retargetFrom
+        )
+
         // deterministic embedded animation playback: mixer.setTime(t * clipSpeed)
         const clips = gltf.animations ?? []
-        if (clips.length > 0) {
+        if (!isCharacter && clips.length > 0) {
           let clipIndex = 0
           if (typeof config.clip === 'number') clipIndex = Math.max(0, Math.min(clips.length - 1, Math.round(config.clip)))
           else if (typeof config.clip === 'string') {
@@ -650,12 +793,41 @@ function createGltfGroup(config: ObjectConfig, options: CreateObjectOptions): TH
           group.userData.clipSpeed = config.clipSpeed ?? 1
         }
 
+        // per-node keyframe animation targets (nodeAnimations) — resolved once,
+        // sampled per frame by buildSceneGraph.applyTimeToRoot
+        if (config.nodeAnimations) {
+          const entries: { node: THREE.Object3D; tracks: any }[] = []
+          for (const [nodeName, tracks] of Object.entries(config.nodeAnimations)) {
+            const target = content.getObjectByName(nodeName)
+            if (!target) {
+              console.warn(`[studio] nodeAnimations node "${nodeName}" not found in ${src}`)
+              continue
+            }
+            entries.push({ node: target, tracks })
+          }
+          if (entries.length) group.userData.nodeAnims = entries
+        }
+
+        // character animation layer (async: may load preset clip files)
+        if (isCharacter) {
+          return setupCharacterAnimation(
+            group,
+            content,
+            { animations: clips, scenes: [content] },
+            config,
+            { loadGLTF, onError: (e) => options.onError?.(content, e) },
+          )
+        }
+
         options.onReady?.(group)
       })
       .catch((e) => {
         console.warn(`[studio] failed to load gltf "${src}"`, e)
         options.onError?.(group, e)
       })
+    // Readers (batch renderer) await this before stepping frames. Resolved — not
+    // rejected — on failure too, so a 404 model can never deadlock a render.
+    group.userData.readyPromise = ready
   }
   return group
 }
@@ -683,7 +855,10 @@ export function applyObjectConfig(obj: THREE.Object3D, config: ObjectConfig) {
 
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
     for (const m of mats) {
-      if (m) applyMaterialConfig(m, config.material)
+      if (!m) continue
+      // gltf: explicit fields only — never overwrite baked GLB textures with defaults
+      if (config.type === 'gltf') applyMaterialConfigPartial(m, config.material)
+      else applyMaterialConfig(m, config.material)
     }
 
     if (config.type === 'dashedArc') {
@@ -714,6 +889,107 @@ export function applyObjectConfig(obj: THREE.Object3D, config: ObjectConfig) {
 }
 
 /** Re-derive a clipping plane (world or local space) with an optional animated constant. */
+/* --- solid cross-section caps (clippingPlane.capColor, stencil technique) --- */
+
+let clipCapOrder = 1000 // renderOrder base so each stencil/cap pair runs after normal meshes
+
+/**
+ * Stencil cap per three.js webgl_clipping_stencil:
+ *  - invisible back/front shells mark "inside the solid" (increment/decrement)
+ *  - a cap plane draws where stencil != 0, then clears the stencil buffer.
+ * Children of the mesh share its world transform automatically.
+ */
+function ensureClipCap(mesh: THREE.Mesh, clip: { plane: THREE.Plane; capColor?: string }) {
+  const existing = mesh.userData.clipCap as { stencil: THREE.Mesh[]; cap: THREE.Mesh } | undefined
+  if (existing) {
+    const cm = existing.cap.material as THREE.MeshBasicMaterial
+    if (clip.capColor && cm.color.getStyle() !== new THREE.Color(clip.capColor).getStyle()) cm.color.set(clip.capColor)
+    for (const s of existing.stencil) (s.material as THREE.MeshBasicMaterial).clippingPlanes = [clip.plane]
+    existing.cap.visible = true
+    existing.stencil.forEach((s) => (s.visible = true))
+    return existing
+  }
+  if (!clip.capColor) return null
+
+  const geom = mesh.geometry
+  const mkShell = (side: THREE.Side, op: THREE.StencilOp) => {
+    const m = new THREE.MeshBasicMaterial({
+      depthWrite: false,
+      depthTest: false,
+      colorWrite: false,
+      stencilWrite: true,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      side,
+      clippingPlanes: [clip.plane],
+    })
+    m.stencilFail = op
+    m.stencilZFail = op
+    m.stencilZPass = op
+    const sh = new THREE.Mesh(geom, m)
+    sh.raycast = () => {}
+    sh.userData.clipCapShell = true
+    return sh
+  }
+  const back = mkShell(THREE.BackSide, THREE.IncrementWrapStencilOp)
+  const front = mkShell(THREE.FrontSide, THREE.DecrementWrapStencilOp)
+
+  const capMat = new THREE.MeshBasicMaterial({
+    color: clip.capColor,
+    side: THREE.DoubleSide,
+    stencilWrite: true,
+    stencilRef: 0,
+    stencilFunc: THREE.NotEqualStencilFunc,
+  })
+  capMat.stencilFail = THREE.ReplaceStencilOp
+  capMat.stencilZFail = THREE.ReplaceStencilOp
+  capMat.stencilZPass = THREE.ReplaceStencilOp
+  const cap = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), capMat)
+  cap.raycast = () => {}
+  cap.userData.clipCapFace = true
+  cap.onAfterRender = (r) => r.clearStencil()
+
+  const order = clipCapOrder
+  clipCapOrder += 2
+  back.renderOrder = order
+  front.renderOrder = order
+  cap.renderOrder = order + 1
+
+  mesh.add(back)
+  mesh.add(front)
+  mesh.add(cap)
+
+  // size once from geometry bounds (generous: covers any cross-section)
+  geom.computeBoundingBox()
+  const bb = geom.boundingBox
+  const diag = bb ? bb.getSize(new THREE.Vector3()).length() : 2
+  cap.scale.setScalar(Math.max(4, diag * 4))
+
+  const pack = { stencil: [back, front], cap }
+  mesh.userData.clipCap = pack
+  return pack
+}
+
+/** Position/orient the cap plane (world-space plane → mesh-local) and keep it visible. */
+function updateClipCap(mesh: THREE.Mesh, plane: THREE.Plane) {
+  const pack = mesh.userData.clipCap as { stencil: THREE.Mesh[]; cap: THREE.Mesh } | undefined
+  if (!pack) return
+  mesh.updateWorldMatrix(true, false)
+  const inv = new THREE.Matrix4().copy(mesh.matrixWorld).invert()
+  const point = plane.normal.clone().multiplyScalar(-plane.constant)
+  pack.cap.position.copy(point).applyMatrix4(inv)
+  const qWorld = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), plane.normal)
+  const qMesh = new THREE.Quaternion()
+  mesh.getWorldQuaternion(qMesh).invert()
+  pack.cap.quaternion.copy(qMesh).multiply(qWorld)
+}
+
+function setClipCapVisible(mesh: THREE.Mesh, visible: boolean) {
+  const pack = mesh.userData.clipCap as { stencil: THREE.Mesh[]; cap: THREE.Mesh } | undefined
+  if (!pack) return
+  pack.cap.visible = visible
+  for (const s of pack.stencil) s.visible = visible
+}
+
 function updateLocalClipping(holder: THREE.Object3D, mesh: THREE.Mesh, config: ObjectConfig, clipValue: number | undefined) {
   const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
   for (const m of mats) {
@@ -726,6 +1002,14 @@ function updateLocalClipping(holder: THREE.Object3D, mesh: THREE.Mesh, config: O
     if (clip.space === 'local') {
       holder.updateWorldMatrix(true, false)
       plane.applyMatrix4(holder.matrixWorld)
+    }
+    // solid cross-section cap (stencil) — skipped for aux layers (ghost/outline)
+    if (mesh.userData.ghostWire || mesh.userData.outline || mesh.userData.clipCapShell || mesh.userData.clipCapFace) continue
+    if (clip.capColor) {
+      ensureClipCap(mesh, clip as { plane: THREE.Plane; capColor?: string })
+      updateClipCap(mesh, plane)
+    } else {
+      setClipCapVisible(mesh, false)
     }
   }
 }

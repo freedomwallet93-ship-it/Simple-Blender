@@ -14,7 +14,9 @@
     "typecheck": "tsc --noEmit",
     "render": "node scripts/headless-render.mjs",
     "gen:templates": "node scripts/generate-templates.mjs",
-    "test": "node scripts/test-engine.mjs"
+    "test": "node scripts/test-engine.mjs",
+    "autorig": "node scripts/autorig-glb.mjs",
+    "inspect": "node scripts/inspect-glb.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^9.114.3",

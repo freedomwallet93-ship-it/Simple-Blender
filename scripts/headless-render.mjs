@@ -86,10 +86,6 @@ for (let i = 2; i < argv.length; i++) {
   }
 }
 
-const width = Number(flags.width ?? 1080)
-const height = Number(flags.height ?? 1920)
-const fps = Number(flags.fps ?? 30)
-const duration = Number(flags.duration ?? 6)
 const inline = !!flags.inline
 const wantAudioMux = !!flags.audio
 const sheetSpec = flags.sheet ? String(flags.sheet) : null
@@ -115,7 +111,13 @@ function toDataUrl(filePath) {
   return `data:${mime};base64,${fs.readFileSync(filePath).toString('base64')}`
 }
 
-function resolveLocalSrcs(obj, sceneDir) {
+/**
+ * Resolve scene.objects[].src (relative .glb/.gltf paths) to base64 data: URLs so
+ * headless + --inline renders load local models. NOTE: only object srcs — audio
+ * must stay as real filesystem paths so `ffmpeg -i` can open them.
+ * Returns the number of resolved paths.
+ */
+function resolveObjectSrcs(scene, sceneDir) {
   let n = 0
   const fix = (v) => {
     if (typeof v !== 'string' || v.startsWith('data:') || /^https?:\/\//i.test(v)) return v
@@ -126,18 +128,47 @@ function resolveLocalSrcs(obj, sceneDir) {
     }
     return v
   }
-  if (typeof obj.src === 'string') obj.src = fix(obj.src)
-  if (Array.isArray(obj.audio)) for (const t of obj.audio) if (t && typeof t.src === 'string') t.src = fix(t.src)
+  if (Array.isArray(scene.objects)) {
+    for (const o of scene.objects) if (o && typeof o.src === 'string') o.src = fix(o.src)
+  }
   return n
+}
+
+/** Absolute on-disk paths (or URLs) for ffmpeg muxing — never data: URLs. */
+function audioTracksForMux(scene, sceneDir) {
+  return (scene.audio ?? [])
+    .filter((t) => t && typeof t.src === 'string' && t.src.length > 0)
+    .map((t) => {
+      let src = t.src
+      if (!/^(https?:|data:)/i.test(src)) src = path.resolve(sceneDir, src)
+      return { ...t, src }
+    })
+    .filter((t) => /^https?:/i.test(t.src) || fs.existsSync(t.src))
 }
 
 if (!fs.existsSync(scenePath)) die(`Scene not found: ${scenePath}`)
 if (!fs.existsSync(DIST)) die(`dist/ not built — run: npm run build`)
 
 const sceneAbs = path.resolve(scenePath)
+const sceneDir = path.dirname(sceneAbs)
 const scene = JSON.parse(fs.readFileSync(sceneAbs, 'utf8'))
-const resolvedLocal = resolveLocalSrcs(scene, path.dirname(sceneAbs))
+
+/* CLI flags override scene.settings; scene.settings wins over hardcoded defaults. */
+const settings = isObjLike(scene.settings) ? scene.settings : {}
+const width = Number(flags.width ?? settings.width ?? 1080)
+const height = Number(flags.height ?? settings.height ?? 1920)
+const fps = Number(flags.fps ?? settings.fps ?? 30)
+const duration = Number(flags.duration ?? settings.duration ?? 6)
+scene.settings = { ...settings, width, height, fps, duration }
+
+const resolvedLocal = resolveObjectSrcs(scene, sceneDir)
+const audioTracks = audioTracksForMux(scene, sceneDir)
 const sceneJSON = JSON.stringify(scene)
+console.log(`✔ scene: ${width}×${height} @ ${fps}fps, ${duration}s${resolvedLocal ? `, ${resolvedLocal} local model(s) → data:` : ''}${audioTracks.length ? `, ${audioTracks.length} audio track(s) for mux` : ''}`)
+
+function isObjLike(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
 
 /* ------------------------------------------------------------------ */
 /* browser resolution                                                  */
@@ -388,7 +419,7 @@ try {
   context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 1,
-    ...(isSheet ? {} : { recordVideo: { dir: os.tmpdir(), size: { width, height } } }),
+    // (no recordVideo: renders are frame-stepped through StudioAPI, not screen-captured)
   })
   const page = await context.newPage()
   page.on('pageerror', (e) => console.error('  page error:', e.message))
@@ -444,12 +475,38 @@ try {
     )
     if (!result || !result.ok) die(`render failed: ${result && result.error}`)
     const ms = Date.now() - t0
-    const b64 = result.base64 || ''
+    let b64 = result.base64 || ''
+    let frames = result.frames
+    let codec = result.codec
     const bytes = Math.floor((b64.length * 3) / 4)
     const bitrate = Math.round((bytes * 8) / duration)
 
+    /* MediaRecorder fallback is wall-clock paced → retime to exact fps/duration. */
+    let retimed = false
+    if (result.fallback) {
+      const tmpRaw = outPath + '.raw' + ext
+      fs.writeFileSync(tmpRaw, Buffer.from(b64, 'base64'))
+      const tmpOut = outPath + '.retimed' + ext
+      const vf = `setpts=N/(${fps}*TB)`
+      const r = await run(findFfmpeg(), [
+        '-i', tmpRaw, '-vf', vf, '-r', String(fps),
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-y', tmpOut,
+      ])
+      if (r.ok && fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 0) {
+        fs.rmSync(tmpRaw, { force: true })
+        b64 = fs.readFileSync(tmpOut).toString('base64')
+        fs.rmSync(tmpOut, { force: true })
+        frames = Math.round(duration * fps)
+        codec = 'h264 (retimed from MediaRecorder)'
+        retimed = true
+        console.log('✔ ffmpeg re-timed fallback output to exact fps/duration (libx264 yuv420p)')
+      } else {
+        fs.rmSync(tmpOut, { force: true })
+        console.warn(`⚠ ffmpeg retime unavailable/failed (${r.code}) — output keeps wall-clock pacing: ${String(r.err).split('\n')[0]}`)
+      }
+    }
+
     let finalPath = outPath
-    const audioTracks = (scene.audio ?? []).filter((t) => t && typeof t.src === 'string' && t.src.length > 0)
     if (wantAudioMux && ext === '.mp4' && audioTracks.length > 0) {
       const tmp = outPath + '.noaudio' + ext
       fs.writeFileSync(tmp, Buffer.from(b64, 'base64'))
@@ -466,13 +523,13 @@ try {
       fs.writeFileSync(outPath, Buffer.from(b64, 'base64'))
     }
 
-    console.log(`✔ rendered ${duration}s @ ${fps}fps (${result.frames} frames) in ${ms} ms ≈ ${((duration * 1000) / ms).toFixed(1)}× realtime`)
-    console.log(`  ${width}×${height}  ${result.codec}  ${(bytes / 1024).toFixed(0)} KiB  ~${(bitrate / 1000).toFixed(0)} kbps${result.fallback ? '  [MediaRecorder fallback]' : ''}`)
+    console.log(`✔ rendered ${duration}s @ ${fps}fps (${frames} frames) in ${ms} ms ≈ ${((duration * 1000) / ms).toFixed(1)}× realtime`)
+    console.log(`  ${width}×${height}  ${codec}  ${(bytes / 1024).toFixed(0)} KiB  ~${(bitrate / 1000).toFixed(0)} kbps${result.fallback ? (retimed ? '  [MediaRecorder → retimed]' : '  [MediaRecorder fallback]') : ''}`)
     console.log(`  → ${finalPath}`)
-    if (result.frames !== Math.round(duration * fps)) {
-      console.warn(`⚠ frame count ${result.frames} ≠ expected ${Math.round(duration * fps)} — investigate!`)
+    if (frames !== Math.round(duration * fps)) {
+      console.warn(`⚠ frame count ${frames} ≠ expected ${Math.round(duration * fps)} — investigate!`)
     } else {
-      console.log(`  frame count exact: ${result.frames} = round(${duration}s × ${fps}fps)`)
+      console.log(`  frame count exact: ${frames} = round(${duration}s × ${fps}fps)`)
     }
   }
 
