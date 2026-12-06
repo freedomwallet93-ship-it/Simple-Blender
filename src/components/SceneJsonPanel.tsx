@@ -11,7 +11,7 @@ import { parseScene } from '../schema/sceneSchema'
 import { exportSceneText, useStudio } from '../store'
 import { Button } from './ui'
 
-const TEMPLATES = ['orbital-cubes.json', 'neon-showcase.json']
+const TEMPLATES = ['character-showcase.json', 'orbital-cubes.json', 'neon-showcase.json']
 
 export function SceneJsonPanel({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState(() => exportSceneText())
@@ -96,8 +96,9 @@ export function SceneJsonPanel({ onClose }: { onClose: () => void }) {
           <h2>scene.json — Load / Export</h2>
           <div className="modal-header-actions">
             <Button onClick={() => fileRef.current?.click()}>Load file…</Button>
-            <Button onClick={() => loadTemplate(TEMPLATES[0])}>Demo: Cubes</Button>
-            <Button onClick={() => loadTemplate(TEMPLATES[1])}>Demo: Neon</Button>
+            <Button onClick={() => loadTemplate(TEMPLATES[0])}>Demo: Character</Button>
+            <Button onClick={() => loadTemplate(TEMPLATES[1])}>Demo: Cubes</Button>
+            <Button onClick={() => loadTemplate(TEMPLATES[2])}>Demo: Neon</Button>
             <button className="modal-close" onClick={onClose} title="Close (Esc)">
               ✕
             </button>

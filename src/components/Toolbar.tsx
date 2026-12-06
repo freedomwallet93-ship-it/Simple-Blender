@@ -25,6 +25,7 @@ const ADD_MENU: { type: ObjectConfig['type']; label: string; icon: string; patch
 ]
 
 const TEMPLATES = [
+  { file: 'character-showcase.json', label: '◈ Character Showcase (new)' },
   { file: 'orbital-cubes.json', label: '◈ Orbital Cubes (demo)' },
   { file: 'neon-showcase.json', label: '◈ Neon Showcase (demo)' },
 ]
