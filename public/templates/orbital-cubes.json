@@ -1,0 +1,1155 @@
+{
+  "version": 1,
+  "name": "Orbital Cubes",
+  "settings": {
+    "fps": 30,
+    "duration": 8,
+    "width": 1280,
+    "height": 720,
+    "background": "#0d0d12",
+    "lighting": "studio",
+    "shadow": true
+  },
+  "camera": {
+    "position": [
+      8.5,
+      5.5,
+      9.5
+    ],
+    "target": [
+      0,
+      1.1,
+      0
+    ],
+    "fov": 45,
+    "animation": {
+      "position": [
+        {
+          "time": 0,
+          "value": [
+            8.5,
+            5.5,
+            9.5
+          ],
+          "easing": "bezier"
+        },
+        {
+          "time": 4,
+          "value": [
+            -8.5,
+            6.5,
+            9.5
+          ],
+          "easing": "bezier"
+        },
+        {
+          "time": 8,
+          "value": [
+            8.5,
+            5.5,
+            9.5
+          ],
+          "easing": "bezier"
+        }
+      ]
+    }
+  },
+  "objects": [
+    {
+      "id": "core",
+      "type": "sphere",
+      "name": "Energy Core",
+      "position": [
+        0,
+        1.1,
+        0
+      ],
+      "geometry": {
+        "radius": 0.9,
+        "widthSegments": 48,
+        "heightSegments": 24
+      },
+      "material": {
+        "color": "#12121a",
+        "roughness": 0.2,
+        "metalness": 0.6,
+        "emissive": "#ff7a1a",
+        "emissiveIntensity": 2.4
+      },
+      "animation": {
+        "scale": [
+          {
+            "time": 0,
+            "value": [
+              1,
+              1,
+              1
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              1.18,
+              1.18,
+              1.18
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              1,
+              1,
+              1
+            ],
+            "easing": "bezier"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_1",
+      "type": "box",
+      "name": "Orbiter 1",
+      "position": [
+        4.2,
+        1.1,
+        0
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#d6.d6666666666841.a9999999999841.a99999999998",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#a0.a6666666666811.d9999999999a11.d9999999999a",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              4.2,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              2.9698,
+              1.85,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              0,
+              1.1,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              -2.9698,
+              0.35,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              -4.2,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              -2.9698,
+              1.85,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              0,
+              1.1,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              2.9698,
+              0.35,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              4.2,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_2",
+      "type": "box",
+      "name": "Orbiter 2",
+      "position": [
+        2.9698,
+        1.6303,
+        2.9698
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#d6.d66666666668b1.8b367a0f909841.a99999999998",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#a0.a666666666687c.f3333333333411.d9999999999a",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              2.9698,
+              1.6303,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              0,
+              0.5697,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              -2.9698,
+              0.5697,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              -4.2,
+              1.6303,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              -2.9698,
+              1.6303,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              0,
+              0.5697,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              2.9698,
+              0.5697,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              4.2,
+              1.6303,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              2.9698,
+              1.6303,
+              2.9698
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_3",
+      "type": "box",
+      "name": "Orbiter 3",
+      "position": [
+        0,
+        0.35,
+        4.2
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#8c.4d6.d6666666666841.a99999999998",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#59.4a0.a6666666666811.d9999999999a",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0.35,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              -2.9698,
+              1.1,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              -4.2,
+              1.85,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              -2.9698,
+              1.1,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              0,
+              0.35,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              2.9698,
+              1.1,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              4.2,
+              1.85,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              2.9698,
+              1.1,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              0,
+              0.35,
+              4.2
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_4",
+      "type": "box",
+      "name": "Orbiter 4",
+      "position": [
+        -2.9698,
+        1.6303,
+        2.9698
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#41.a99999999998d6.d6666666666866.f4d013a92a3",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#11.d9999999999aa0.a6666666666835.8ccccccccccc",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              -2.9698,
+              1.6303,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              -4.2,
+              1.6303,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              -2.9698,
+              0.5697,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              0,
+              0.5697,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              2.9698,
+              1.6303,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              4.2,
+              1.6303,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              2.9698,
+              0.5697,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              0,
+              0.5697,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              -2.9698,
+              1.6303,
+              2.9698
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_5",
+      "type": "box",
+      "name": "Orbiter 5",
+      "position": [
+        -4.2,
+        1.1,
+        0
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#41.a99999999998d6.d66666666668d6.d66666666668",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#11.d9999999999aa0.a66666666668a0.a66666666668",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              -4.2,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              -2.9698,
+              0.35,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              0,
+              1.1,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              2.9698,
+              1.85,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              4.2,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              2.9698,
+              0.35,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              0,
+              1.1,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              -2.9698,
+              1.85,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              -4.2,
+              1.1,
+              0
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_6",
+      "type": "box",
+      "name": "Orbiter 6",
+      "position": [
+        -2.9698,
+        0.5697,
+        -2.9698
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#41.a9999999999866.f4d013a92a3d6.d66666666668",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#11.d9999999999a35.8ccccccccccca0.a66666666668",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              -2.9698,
+              0.5697,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              0,
+              1.6303,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              2.9698,
+              1.6303,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              4.2,
+              0.5697,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              2.9698,
+              0.5697,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              0,
+              1.6303,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              -2.9698,
+              1.6303,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              -4.2,
+              0.5697,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              -2.9698,
+              0.5697,
+              -2.9698
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_7",
+      "type": "box",
+      "name": "Orbiter 7",
+      "position": [
+        0,
+        1.85,
+        -4.2
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#8c.441.a99999999998d6.d66666666668",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#59.411.d9999999999aa0.a66666666668",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              1.85,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              2.9698,
+              1.1,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              4.2,
+              0.35,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              2.9698,
+              1.1,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              0,
+              1.85,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              -2.9698,
+              1.1,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              -4.2,
+              0.35,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              -2.9698,
+              1.1,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              0,
+              1.85,
+              -4.2
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cube_8",
+      "type": "box",
+      "name": "Orbiter 8",
+      "position": [
+        2.9698,
+        0.5697,
+        -2.9698
+      ],
+      "scale": [
+        0.55,
+        0.55,
+        0.55
+      ],
+      "material": {
+        "color": "#d6.d6666666666841.a99999999998b1.8b367a0f9098",
+        "roughness": 0.35,
+        "metalness": 0.35,
+        "emissive": "#a0.a6666666666811.d9999999999a7c.f33333333334",
+        "emissiveIntensity": 0.55
+      },
+      "animation": {
+        "position": [
+          {
+            "time": 0,
+            "value": [
+              2.9698,
+              0.5697,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 1,
+            "value": [
+              4.2,
+              0.5697,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 2,
+            "value": [
+              2.9698,
+              1.6303,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 3,
+            "value": [
+              0,
+              1.6303,
+              4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 4,
+            "value": [
+              -2.9698,
+              0.5697,
+              2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 5,
+            "value": [
+              -4.2,
+              0.5697,
+              0
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 6,
+            "value": [
+              -2.9698,
+              1.6303,
+              -2.9698
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 7,
+            "value": [
+              0,
+              1.6303,
+              -4.2
+            ],
+            "easing": "bezier"
+          },
+          {
+            "time": 8,
+            "value": [
+              2.9698,
+              0.5697,
+              -2.9698
+            ],
+            "easing": "bezier"
+          }
+        ],
+        "rotation": [
+          {
+            "time": 0,
+            "value": [
+              0,
+              0,
+              0
+            ],
+            "easing": "linear"
+          },
+          {
+            "time": 8,
+            "value": [
+              6.283185307179586,
+              6.283185307179586,
+              0
+            ],
+            "easing": "linear"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ground",
+      "type": "plane",
+      "name": "Ground",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        -1.5707963267948966,
+        0,
+        0
+      ],
+      "scale": [
+        30,
+        30,
+        1
+      ],
+      "material": {
+        "color": "#17171d",
+        "roughness": 0.95,
+        "metalness": 0
+      },
+      "castShadow": false,
+      "receiveShadow": true
+    }
+  ]
+}

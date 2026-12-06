@@ -1,0 +1,293 @@
+{
+  "version": 1,
+  "name": "Character Showcase",
+  "settings": {
+    "fps": 30,
+    "duration": 10,
+    "width": 1280,
+    "height": 720,
+    "background": "#0b0d12",
+    "lighting": "studio",
+    "shadow": true,
+    "toneMapping": "aces",
+    "toneMappingExposure": 1.08,
+    "environment": true,
+    "bloom": {
+      "strength": 0.65,
+      "radius": 0.7,
+      "threshold": 0.85
+    }
+  },
+  "cameraShakes": [
+    {
+      "time": 3.0,
+      "duration": 0.5,
+      "intensity": 0.012
+    }
+  ],
+  "camera": {
+    "position": [
+      5.5,
+      3.2,
+      7.5
+    ],
+    "target": [
+      0.3,
+      1.0,
+      0
+    ],
+    "fov": 45
+  },
+  "captions": {
+    "words": [
+      {
+        "text": "Meet",
+        "start": 0.3,
+        "end": 0.73
+      },
+      {
+        "text": "the",
+        "start": 0.76,
+        "end": 1.19
+      },
+      {
+        "text": "new",
+        "start": 1.23,
+        "end": 1.66
+      },
+      {
+        "text": "character",
+        "start": 1.7,
+        "end": 2.13
+      },
+      {
+        "text": "engine.",
+        "start": 2.16,
+        "end": 2.59
+      },
+      {
+        "text": "One",
+        "start": 2.62,
+        "end": 3.05
+      },
+      {
+        "text": "JSON",
+        "start": 3.09,
+        "end": 3.52
+      },
+      {
+        "text": "sequence",
+        "start": 3.55,
+        "end": 3.98
+      },
+      {
+        "text": "plays",
+        "start": 4.02,
+        "end": 4.45
+      },
+      {
+        "text": "idle,",
+        "start": 4.48,
+        "end": 4.91
+      },
+      {
+        "text": "waves",
+        "start": 4.95,
+        "end": 5.38
+      },
+      {
+        "text": "hello,",
+        "start": 5.41,
+        "end": 5.84
+      },
+      {
+        "text": "then",
+        "start": 5.88,
+        "end": 6.31
+      },
+      {
+        "text": "walks",
+        "start": 6.34,
+        "end": 6.77
+      },
+      {
+        "text": "while",
+        "start": 6.81,
+        "end": 7.24
+      },
+      {
+        "text": "these",
+        "start": 7.27,
+        "end": 7.7
+      },
+      {
+        "text": "captions",
+        "start": 7.74,
+        "end": 8.17
+      },
+      {
+        "text": "highlight",
+        "start": 8.21,
+        "end": 8.64
+      },
+      {
+        "text": "in",
+        "start": 8.67,
+        "end": 9.1
+      },
+      {
+        "text": "sync.",
+        "start": 9.13,
+        "end": 9.56
+      }
+    ],
+    "style": {
+      "yPercent": 86,
+      "fontSize": 44,
+      "highlightColor": "#ffd54a"
+    }
+  },
+  "objects": [
+    {
+      "id": "ground",
+      "type": "plane",
+      "name": "Ground",
+      "rotation": [
+        -1.5708,
+        0,
+        0
+      ],
+      "scale": [
+        14,
+        14,
+        1
+      ],
+      "receiveShadow": true,
+      "material": {
+        "color": "#151922",
+        "roughness": 0.9,
+        "metalness": 0
+      }
+    },
+    {
+      "id": "hero",
+      "type": "gltf",
+      "name": "Hero (human preset)",
+      "preset": "human",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "castShadow": true,
+      "animationSequence": [
+        {
+          "clip": "idle-a",
+          "start": 0,
+          "end": 3
+        },
+        {
+          "clip": "greeting",
+          "start": 3,
+          "end": 5.5,
+          "fadeIn": 0.25
+        },
+        {
+          "clip": "walk",
+          "start": 5.5,
+          "end": 10
+        }
+      ],
+      "animation": {
+        "position": {
+          "keyframes": [
+            {
+              "time": 0,
+              "value": [
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "time": 5.5,
+              "value": [
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "time": 10,
+              "value": [
+                0,
+                0,
+                1.6
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pedestal",
+      "type": "cylinder",
+      "name": "Sliced pedestal (stencil cap)",
+      "position": [
+        2.4,
+        0.85,
+        -0.5
+      ],
+      "castShadow": true,
+      "receiveShadow": true,
+      "geometry": {
+        "radiusTop": 0.55,
+        "radiusBottom": 0.55,
+        "height": 1.7,
+        "radialSegments": 48
+      },
+      "material": {
+        "color": "#94a3b8",
+        "roughness": 0.35,
+        "metalness": 0.3,
+        "clippingPlane": {
+          "normal": [
+            -0.7071,
+            -0.7071,
+            0
+          ],
+          "constant": 2.3,
+          "space": "world",
+          "capColor": "#ff6d4a"
+        }
+      }
+    },
+    {
+      "id": "ring",
+      "type": "torus",
+      "name": "Glow ring (bloom)",
+      "position": [
+        0,
+        0.05,
+        0
+      ],
+      "rotation": [
+        -1.5708,
+        0,
+        0
+      ],
+      "geometry": {
+        "radius": 2.6,
+        "tube": 0.045,
+        "radialSegments": 16,
+        "tubularSegments": 128
+      },
+      "material": {
+        "color": "#22d3ee",
+        "emissive": "#22d3ee",
+        "emissiveIntensity": 3.2,
+        "roughness": 0.4
+      }
+    }
+  ]
+}
